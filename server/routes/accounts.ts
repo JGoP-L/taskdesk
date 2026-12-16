@@ -437,7 +437,7 @@ export function register(router: Router) {
       const p = listProviders().find((x) => x.id === parts[2]);
       if (!p) return json(res, 404, { error: 'No such provider' });
       const refresh = url.searchParams.get('refresh') === '1';
-      return json(res, 200, withLimit(await providerStatus(p, ctx.person, { refresh }), ctx.person));
+      return json(res, 200, withLimit(await providerStatus(p, ctx.person, { cached: !refresh, refresh }), ctx.person));
     }
     // A one-off priority takes precedence over Automatic until that account runs out. Keep both saved orders intact.
     if (parts[1] === 'providers' && parts[2] === 'in-use' && parts.length === 3 && method === 'POST') {
