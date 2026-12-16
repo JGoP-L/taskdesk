@@ -155,8 +155,10 @@ enum Picks {
     #endif
 }
 
-/// The primary button (instead of `.borderedProminent`, whose label is always white: white on white in dark mode,
-/// where the tint `Palette.ink` is near white). design-lint's `prominent-raw` keeps `.borderedProminent` out.
+/// The primary button in content (instead of `.borderedProminent`, whose label is always white: white on white in dark
+/// mode, where the tint `Palette.ink` is near white). design-lint's `prominent-raw` keeps `.borderedProminent` out.
+/// Never use it inside `.toolbar`: iOS 26 wraps every toolbar item in Liquid Glass chrome, so a filled button style
+/// draws a button inside a pill (`toolbar-button` in design-lint).
 /// `large`: full-width actions next to a `.bordered` `.controlSize(.large)` button (the same capsule and height).
 struct InkButtonStyle: ButtonStyle {
     var small = false

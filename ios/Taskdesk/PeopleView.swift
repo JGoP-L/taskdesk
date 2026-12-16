@@ -138,7 +138,6 @@ struct PeopleView: View {
                     adding.toggle()
                     nameFocused = adding
                 }
-                .buttonStyle(InkButtonStyle(small: true))
                 .disabled(data?.status.installed != true)
             }
         }

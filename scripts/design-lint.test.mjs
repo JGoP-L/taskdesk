@@ -61,6 +61,49 @@ test('iPhone: no .borderedProminent (white label on the near-white ink tint in d
   assert.deepEqual(rules('ios/Taskdesk/X.swift', '/// instead of `.borderedProminent`'), [], 'comments')
 })
 
+test('Phone apps: no custom/filled button styles inside navigation toolbars (toolbar-button)', () => {
+  const badSwift = [
+    '.toolbar {',
+    '  ToolbarItem(placement: .primaryAction) {',
+    '    Button("Add") {}',
+    '      .buttonStyle(InkButtonStyle(small: true))',
+    '  }',
+    '}',
+  ].join('\n')
+  const goodSwift = [
+    '.toolbar {',
+    '  ToolbarItem(placement: .primaryAction) { Button("Add") {} }',
+    '}',
+    'Button("Add") {}.buttonStyle(InkButtonStyle())',
+  ].join('\n')
+  const badBuilder = [
+    '@ToolbarContentBuilder private var bar: some ToolbarContent {',
+    '  ToolbarItem(placement: .topBarTrailing) { Button("Add") {}.buttonStyle(.bordered) }',
+    '}',
+  ].join('\n')
+  assert.deepEqual(rules('ios/Taskdesk/X.swift', badSwift), ['toolbar-button'])
+  assert.deepEqual(rules('ios/Taskdesk/X.swift', goodSwift), [])
+  assert.deepEqual(rules('ios/Taskdesk/X.swift', badBuilder), ['toolbar-button'])
+
+  const badKt = [
+    'ColumnPage("Team", onBack, actions = {',
+    '  Button(onClick = {}) { Text("Add person") }',
+    '}) {',
+    '  Button(onClick = {}) { Text("Body button") }',
+    '}',
+  ].join('\n')
+  const goodKt = [
+    'ColumnPage("Team", onBack, actions = {',
+    '  TextButton(onClick = {}) { Text("Add person") }',
+    '  IconButton(onClick = {}) { Icon(Icons.Filled.Add, "Add") }',
+    '}) {',
+    '  Button(onClick = {}) { Text("Body button") }',
+    '}',
+  ].join('\n')
+  assert.deepEqual(rules('android/app/X.kt', badKt), ['toolbar-button'])
+  assert.deepEqual(rules('android/app/X.kt', goodKt), [])
+})
+
 test('Phone apps: colors only in the theme files', () => {
   assert.deepEqual(rules('ios/Taskdesk/Todos.swift', 'let c = Color(hex: 0xff0000)'), ['color-raw'])
   assert.deepEqual(rules('ios/Taskdesk/Theme.swift', 'let c = Color(hex: 0xff0000)'), [])

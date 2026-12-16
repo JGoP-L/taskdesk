@@ -36,6 +36,10 @@
 //                   chat restyled all the other rows (~10-17 ms per live event); put a class on the element instead
 //   prominent-raw   SwiftUI's `.borderedProminent` on the iPhone: its label is always white, and the app's tint
 //                   (Palette.ink) is near white in dark mode, so the text vanished; use InkButtonStyle (Theme.swift)
+//   toolbar-button  a styled/filled button inside a phone navigation bar (iPhone: `.buttonStyle(…)` inside `.toolbar`
+//                   or `ToolbarItem`, where iOS 26 already wraps every item in Liquid Glass chrome and a filled style
+//                   draws a button inside a pill; Android: `Button`/`FilledTonalButton`/`ElevatedButton`/`OutlinedButton`
+//                   inside `TopAppBar`/`ColumnPage` `actions`, where `TextButton`/`IconButton` belong)
 //   toggle-hover    a :hover rule on a toggle (.chip-btn, [aria-pressed]) that does not leave the pressed one out
 //                   (:not(.on) / :not([aria-pressed=true])): the hover face must never make an off toggle look on
 //
@@ -157,6 +161,30 @@ export function slowSelector(list) {
 /** A plain Text of a phone app that says it waits ("Loading…", "Connecting…"): it must shimmer (ShimmerText). */
 const PHONE_WAIT_TEXT = /\bText\(\s*tr\(\s*"(?:Loading|Searching|Checking|Connecting|Starting|Fetching)[^"]*…"/
 
+/** Which lines sit inside a `{ … }` block whose opening matches `startRe` (strings ignored for brace depth). */
+function blockLines(lines, startRe) {
+  const inside = new Set()
+  let depth = 0, blockDepth = -1, pending = false
+  lines.forEach((line, i) => {
+    const clean = line.replace(/"(?:\\.|[^"\\])*"/g, '""')
+    const trigger = blockDepth < 0 && !pending ? clean.search(startRe) : -1
+    if (blockDepth > 0) inside.add(i)
+    for (let k = 0; k < clean.length; k++) {
+      if (k === trigger) pending = true
+      const ch = clean[k]
+      if (ch === '{') {
+        depth++
+        if (blockDepth < 0 && pending) { blockDepth = depth; pending = false; inside.add(i) }
+      } else if (ch === '}') {
+        if (depth === blockDepth) blockDepth = -1
+        depth = Math.max(0, depth - 1)
+      }
+    }
+    if (blockDepth > 0) inside.add(i)
+  })
+  return inside
+}
+
 /** Findings of one file: [{ rule, line, text }]. `file` is the repo-relative path with forward slashes. */
 export function lintText(file, text, defined = null) {
   const ext = path.extname(file)
@@ -164,6 +192,8 @@ export function lintText(file, text, defined = null) {
   const raw = text.split('\n')
   const lines = stripComments(text, kind).split('\n')
   const roots = kind === 'css' ? rootLines(lines) : new Set()
+  const swiftToolbar = kind === 'swift' ? blockLines(lines, /\.toolbar\s*\{|@ToolbarContentBuilder\b|\bToolbarItem(?:Group)?\b[^{]*\{/) : new Set()
+  const ktTopActions = kind === 'kt' ? blockLines(lines, /\bactions\s*=\s*\{/) : new Set()
   const out = []
   let labelOpen = false
   const hit = (rule, i) => { if (!exempt(rule, file) && !allowed(raw, i)) out.push({ rule, line: i + 1, text: raw[i].trim().slice(0, 160) }) }
@@ -228,11 +258,13 @@ export function lintText(file, text, defined = null) {
     } else if (kind === 'swift') {
       if (SWIFT_COLOR.test(l)) hit('color-raw', i)
       if (/\.borderedProminent\b/.test(l)) hit('prominent-raw', i)
+      if (swiftToolbar.has(i) && /\.buttonStyle\s*\(/.test(l)) hit('toolbar-button', i)
       // Waiting is a shimmer on the phones too (Loading.swift): no indeterminate ProgressView, no plain "Loading…".
       if (/\bProgressView\b(?!\s*\(\s*value\s*:)/.test(l) && !/\bstruct\s+ProgressView\b/.test(l)) hit('spinner', i)
       if (PHONE_WAIT_TEXT.test(l) && !/shimmer|ShimmerText|\.busy\(/.test(l)) hit('loading-static', i)
     } else if (kind === 'kt') {
       if (KT_COLOR.test(l)) hit('color-raw', i)
+      if (ktTopActions.has(i) && /\b(?:Button|FilledTonalButton|ElevatedButton|OutlinedButton)\s*\(/.test(l)) hit('toolbar-button', i)
       // Waiting is a shimmer on the phones too (Loading.kt): no indeterminate progress indicator, no plain "Loading…".
       if (/\b(?:CircularProgressIndicator|LinearProgressIndicator)\s*\(/.test(l) && !/progress\s*=/.test(l)) hit('spinner', i)
       if (PHONE_WAIT_TEXT.test(l) && !/shimmer|ShimmerText|\.busy\(/.test(l)) hit('loading-static', i)
