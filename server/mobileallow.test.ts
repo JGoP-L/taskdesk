@@ -114,7 +114,7 @@ test('the phone reads the Bots list, nothing more of the Bots API', () => {
 
 test('the phone manages a Bot: settings, End Bot, rename, its routines', () => {
   for (const a of ['bot', 'rename', 'pause-job', 'resume-job', 'run-job']) assert.equal(ok('POST', `/api/tasks/t1/${a}`), true, a);
-  for (const a of ['unschedule', 'delete', 'command', 'terminal']) assert.equal(ok('POST', `/api/tasks/t1/${a}`), false, a);
+  for (const a of ['delete', 'command', 'terminal']) assert.equal(ok('POST', `/api/tasks/t1/${a}`), false, a);
 });
 
 test('the phone starts a task that waits for room and says the computer closes', () => {
@@ -544,4 +544,21 @@ test('Settings parity: Settings › GitHub on the phone reads and changes the Gi
     ['POST', '/api/github/app/x'],
     ['POST', '/api/github/logout/x'],
   ] as const) assert.equal(ok(m, p), false, `${m} ${p}`);
+});
+
+test('chat details are read-only, schedule editing excludes gates, and only a task phone terminal opens', () => {
+  for (const method of ['GET', 'POST']) {
+    const reads = ['info', 'files', 'changes', 'linear', 'published', 'panel'];
+    const writes = ['schedule-time', 'unschedule', 'brief', 'phone-terminal', 'phone-terminal-read', 'phone-terminal-input'];
+    for (const action of [...reads, ...writes, 'command', 'terminal', 'name-job', 'file', 'open-claude', 'publish']) {
+      const url = '/api/tasks/t1/' + action;
+      assert.equal(ok(method, url), (method === 'GET' ? reads : writes).includes(action), method + ' ' + url);
+      assert.equal(ok(method, url + '/extra'), false);
+      assert.equal(ok('DELETE', url), false);
+    }
+    assert.equal(ok(method, '/api/terminal'), false);
+  }
+  assert.equal(ok('GET', '/api/folders/sub'), true);
+  assert.equal(ok('POST', '/api/folders/sub'), false);
+  assert.equal(ok('GET', '/api/folders/sub/extra'), false);
 });
