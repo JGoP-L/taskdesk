@@ -347,7 +347,7 @@ test('fallbackUsage preserves recent non-expired windows when live usage is empt
   const out = await mapLimit([1, 2, 3, 4, 5, 6], 2, async (n) => {
     active++;
     peak = Math.max(peak, active);
-    await new Promise((r) => setTimeout(r, 5));
+    await new Promise<void>((r) => queueMicrotask(r));
     active--;
     return n * 10;
   });
