@@ -7,6 +7,7 @@ import type { Router } from './router.ts';
 import { DEMO, DEMO_CONNECTIONS, DEMO_LOGIN, allowedOrigin, json, readBody, route } from './router.ts';
 import { checkProviderAgain, googleVerificationAt, noteProviderStatus, providerLimitedUntil, resumeAfterSignIn, resumeLimited, resumeOnServerAccount } from '../runner.ts';
 import { agentSpec } from '../acpagents.ts';
+import { summarizeLimitOffers } from '../../web/limitOffers.ts';
 import { type Provider, type ProviderStatus, KINDS, accountsOf, orderedAccountsOf, shownProviders, baseIdOf, accountOf as providerAccount, addProvider, allModels, catalogExisting, demoPending, demoSignIn, getProvider, providerCatalog, providerModels, keyCommand, listProviders, providerEmail, providerStatus, refreshSignInModels, removeProvider, updateProvider, takesCap, noteAccountEmail } from '../providers.ts';
 import { forgetProbe, openAgent } from '../acpprobe.ts';
 import {
@@ -391,12 +392,18 @@ export function register(router: Router) {
             preferredAccount: getSettings(ctx.person).preferredAccount,
           });
         const providers = foldAccounts(await Promise.all(listProviders().map((p) => providerStatus(p, ctx.person).then((st) => withLimit(st, ctx.person)))), ctx.person);
+        const subscriptions = subscriptionsShown(ctx.person).map((p) => p.id);
+        // Same order, exhaustion, remote-place, account and credit rules as the web limit banner.
+        const current = url.searchParams.get('offersFor');
+        if (current) {
+          return json(res, 200, { offers: summarizeLimitOffers(providers, current, subscriptions, Date.now(), url.searchParams.get('away') === '1') });
+        }
         return json(res, 200, {
           providers,
           // The one account across every agent that the next new task takes (web/inuse.ts): every screen shows only this.
           inUse: await inUseFor(providers, ctx.person),
           use: shownUse(getSettings().use),
-          subscriptions: subscriptionsShown(ctx.person).map((p) => p.id),
+          subscriptions,
           fallback: getSettings(ctx.person).fallback,
           switchModes: switchModes(ctx.person),
           preferredAccount: getSettings(ctx.person).preferredAccount,
