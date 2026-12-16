@@ -61,7 +61,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -207,6 +212,17 @@ fun TaskListScreen(
     /** The archive comes in pages (Store.loadArchive): more wait, and how to load the next one. */
     archiveMore: Boolean = false,
     onArchiveMore: () -> Unit = {},
+    /** Server-side archive search (GET /api/tasks/archive?q=). */
+    archiveSearchResults: List<TaskItem> = emptyList(),
+    archiveSearchMore: Boolean = false,
+    archiveSearchLoading: Boolean = false,
+    onArchiveSearch: (String, Boolean) -> Unit = { _, _ -> },
+    /** Rename a chat from its row menu. */
+    onRename: ((TaskItem, String) -> Unit)? = null,
+    /** Move a chat to a project (or null for no project) from its row menu. */
+    onMoveProject: ((TaskItem, String?) -> Unit)? = null,
+    /** Remind a chat at a chosen preset time from its row menu. */
+    onRemindAt: ((TaskItem, Long) -> Unit)? = null,
     /** "Share to…" (SharePickerScreen.kt): the list picks where a share goes. A row or a Bot is the pick (`onOpen`),
      *  New task sits on top, a search filters the rows; no swipes, no menus. */
     pick: ListPick? = null,
@@ -220,9 +236,13 @@ fun TaskListScreen(
     /** Folded project headings (this device) and a tap on one. */
     foldedProjects: Set<String> = emptySet(),
     onFoldProject: (String) -> Unit = {},
-    /** A project heading's menu: its page, and New task in it. */
+    /** A project heading's menu: its page, New task in it, edit and remove. */
     onOpenProject: ((String) -> Unit)? = null,
     onNewInProject: ((String) -> Unit)? = null,
+    onCreateProject: (suspend (name: String, cwd: String, instructions: String, icon: String?, color: String?) -> String?)? = null,
+    onEditProject: (suspend (id: String, cwd: String, instructions: String, icon: String?, color: String?) -> Unit)? = null,
+    onRemoveProject: (suspend (id: String) -> Unit)? = null,
+    folders: List<dev.taskdesk.mobile.api.Folder> = emptyList(),
     /** The filter menu's Sort into: one list ("list") or by projects ("folders"), the person's own setting. */
     onSort: (String) -> Unit = {},
     /** The server browser's live view (the globe in the top bar); null: this server has none for me. */
@@ -232,11 +252,35 @@ fun TaskListScreen(
     showScheduled: Boolean = true,
 ) {
     val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
     // Chats: Active (with the working chip, Needs you · Working as two segments); Later, Scheduled and Archived open
     // from the tiles under the list as pages of their own (`sub`), with a way back.
     val segments = if (workingChip) listOf(Segment.ACTIVE, Segment.WORKING) else emptyList()
     val sub = segment in SUB_VIEWS
-    if (sub) androidx.activity.compose.BackHandler { onSegment(Segment.ACTIVE) }
+    var searching by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var renamingTask by remember { mutableStateOf<TaskItem?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var movingTask by remember { mutableStateOf<TaskItem?>(null) }
+    var remindingTask by remember { mutableStateOf<TaskItem?>(null) }
+    var creatingProject by remember { mutableStateOf(false) }
+    var editingProject by remember { mutableStateOf<dev.taskdesk.mobile.Project?>(null) }
+    var removingProject by remember { mutableStateOf<dev.taskdesk.mobile.Project?>(null) }
+
+    val closeSearch = { searching = false; query = "" }
+    if (sub) androidx.activity.compose.BackHandler { closeSearch(); onSegment(Segment.ACTIVE) }
+    else if (searching && pick == null) androidx.activity.compose.BackHandler { closeSearch() }
+    LaunchedEffect(segment, query) {
+        if (segment == Segment.ARCHIVE && pick == null) {
+            val q = query.trim()
+            if (q.isEmpty()) {
+                onArchiveSearch("", true)
+            } else {
+                delay(250)
+                onArchiveSearch(q, true)
+            }
+        }
+    }
     // Chats keeps its own scroll place while a tile page is open, so the way back lands where the person left it (at
     // the tiles); each tile page starts at its top (the iPhone's `backToTiles`).
     val chatsScroll = androidx.compose.runtime.saveable.rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
@@ -246,8 +290,8 @@ fun TaskListScreen(
     // Shared server: Mine or Everyone (web/team.ts filterTasks); a teammate's tasks show only under Everyone.
     val shown = TeamRule.filter(tasks, who, viewer)
     val everyone = viewer.shared && who == Who.ALL
-    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-    val want = if (pick != null) dev.taskdesk.mobile.ShareTargets.words(query) else emptyList()
+    val want = dev.taskdesk.mobile.ShareTargets.words(query)
+    val archiveSearching = pick == null && segment == Segment.ARCHIVE && query.isNotBlank()
     Scaffold(
         containerColor = p.bg,
         floatingActionButton = {
@@ -264,12 +308,27 @@ fun TaskListScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = p.bg),
             ) else if (sub) TopAppBar(
                 title = { Text(subTitle(segment), fontWeight = FontWeight.SemiBold) },
-                navigationIcon = { IconButton(onClick = { onSegment(Segment.ACTIVE) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Back")) } },
+                navigationIcon = { IconButton(onClick = { closeSearch(); onSegment(Segment.ACTIVE) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Back")) } },
+                actions = {
+                    IconButton(onClick = { if (searching) closeSearch() else searching = true }) {
+                        Icon(if (searching) Icons.Filled.Close else Icons.Filled.Search, tr("Search chats"), tint = if (searching) p.info else p.inkMuted)
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = p.bg),
             ) else TopAppBar(
                 title = { if (servers != null) ServerSwitcher(servers) else Text(tr("Chats"), fontWeight = FontWeight.SemiBold) },
                 actions = {
-                    ListFilterMenu(who = who, onWho = onWho, whoShown = whoShown, projects = projects, onSort = onSort)
+                    IconButton(onClick = { if (searching) closeSearch() else searching = true }) {
+                        Icon(if (searching) Icons.Filled.Close else Icons.Filled.Search, tr("Search chats"), tint = if (searching) p.info else p.inkMuted)
+                    }
+                    ListFilterMenu(
+                        who = who,
+                        onWho = onWho,
+                        whoShown = whoShown,
+                        projects = projects,
+                        onSort = onSort,
+                        onNewProject = if (!offline && onCreateProject != null) ({ creatingProject = true }) else null,
+                    )
                     if (onBrowser != null) IconButton(onClick = onBrowser) { Icon(Glyphs.Globe, tr("Server browser"), tint = p.inkMuted) }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = p.bg),
@@ -295,6 +354,15 @@ fun TaskListScreen(
                     value = query, onValueChange = { query = it }, singleLine = true,
                     placeholder = { Text(tr("Search chats")) },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp),
+                )
+            } else if (searching) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = query, onValueChange = { query = it }, singleLine = true,
+                    placeholder = { Text(tr("Search chats")) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, tr("Clear")) }
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
             val labels = segments.map { s ->
@@ -350,12 +418,44 @@ fun TaskListScreen(
                         val pin = if (pick != null || offline || t.status == "archived") null else onPin
                         val unread = Unread.isUnread(t, pinWho)
                         val seen = if (pick != null || offline || t.status == "archived") null else onSeen
-                        SwipeRow(t, if (own) onRowAction else null, Pins.isPinned(t, pinWho), pin, unread, seen) { menu ->
+                        val canMove = pick == null && !offline && onMoveProject != null && projects?.projects?.isNotEmpty() == true
+                        SwipeRow(
+                            t,
+                            if (own) onRowAction else null,
+                            Pins.isPinned(t, pinWho),
+                            pin,
+                            unread,
+                            seen,
+                            onRename = if (own && onRename != null) ({ renameText = t.title; renamingTask = t }) else null,
+                            onMoveProject = if (canMove) ({ movingTask = t }) else null,
+                            onLater = if (own && onRemindAt != null && (t.remindAt ?: 0.0) <= System.currentTimeMillis() && t.status != "archived") ({ remindingTask = t }) else null,
+                        ) { menu ->
                             val offerFrom = if (dev.taskdesk.mobile.Cards.offeredToMe(t.ownerOffer, t.status, viewer.person)) (t.ownerOffer?.from?.let { people[it]?.name ?: it } ?: "") else null
                             TaskRow(t, v, unread = unread, owner = if (offerFrom != null) null else dev.taskdesk.mobile.PeopleRules.rowOwner(t, viewer, people, everyone), offerFrom = offerFrom, onClick = { onOpen(t.id) }, onLongClick = menu)
                         }
                         HorizontalDivider(color = p.line, modifier = Modifier.padding(start = 16.dp))
                     }
+                    if (archiveSearching) {
+                        val searchRows = TeamRule.filter(archiveSearchResults, who, viewer).filter { it.id !in hidden }.map { View.ARCHIVED to it }
+                        if (searchRows.isEmpty() && archiveSearchLoading) {
+                            items(4, key = { "arch-search-skel-$it" }) { i ->
+                                TaskRowSkeleton(i)
+                                HorizontalDivider(color = p.line, modifier = Modifier.padding(start = 16.dp))
+                            }
+                        } else if (searchRows.isEmpty()) {
+                            item(key = "arch-search-empty") {
+                                Box(Modifier.fillMaxWidth().padding(vertical = 64.dp), contentAlignment = Alignment.Center) {
+                                    Text(tr("No chat matches “{query}”.", "query" to query.trim()), color = p.inkFaint)
+                                }
+                            }
+                        } else {
+                            rowItems(searchRows)
+                            if (archiveSearchMore) item(key = "arch-search-more-${archiveSearchResults.size}") {
+                                LaunchedEffect(archiveSearchResults.size, query) { onArchiveSearch(query.trim(), false) }
+                                SkeletonRows(2)
+                            }
+                        }
+                    } else {
                     // First load (no list from Taskdesk yet): shadow rows in the shape of task rows.
                     if (!loaded && rows.isEmpty()) items(6, key = { "skeleton-$it" }) { i ->
                         TaskRowSkeleton(i)
@@ -385,7 +485,7 @@ fun TaskListScreen(
                                 Text(sectionHead(s.head), style = MaterialTheme.typography.labelMedium, fontWeight = if (offer) FontWeight.SemiBold else FontWeight.Medium, color = if (offer) p.info else p.inkMuted)
                             }
                         }
-                        if (s.head?.startsWith("Needs you") == true && s.rows.isEmpty() && loaded) item(key = "needs-empty") {
+                        if (s.head?.startsWith("Needs you") == true && s.rows.isEmpty() && loaded && want.isEmpty()) item(key = "needs-empty") {
                             Text(if (everyone) tr("Nothing waits for anyone.") else tr("Nothing needs you."), color = p.inkFaint, style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                         }
@@ -394,18 +494,25 @@ fun TaskListScreen(
                     // Sorted by projects: each project under its heading (chevron, name, count, its menu), then No project.
                     projectSections.forEach { ps ->
                         val pid = ps.projectId
+                        val proj = pid?.let { id -> projects?.projects?.firstOrNull { it.id == id } }
                         item(key = "project-" + (pid ?: "none")) {
                             if (pid == null) Text(tr(dev.taskdesk.mobile.Projects.NO_PROJECT) + " · " + ps.count, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, color = p.inkMuted,
                                 modifier = Modifier.semantics { heading() }.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
-                            else ProjectHead(ps.name.orEmpty(), ps.count, pid in foldedProjects, onFold = { onFoldProject(pid) },
-                                onOpen = onOpenProject?.let { { it(pid) } }, onNew = onNewInProject?.takeIf { !offline }?.let { { it(pid) } })
+                            else ProjectHead(
+                                ps.name.orEmpty(), ps.count, pid in foldedProjects,
+                                onFold = { onFoldProject(pid) },
+                                onOpen = onOpenProject?.let { { it(pid) } },
+                                onNew = onNewInProject?.takeIf { !offline }?.let { { it(pid) } },
+                                onEdit = if (!offline && onEditProject != null && proj != null) ({ editingProject = proj }) else null,
+                                onRemove = if (!offline && onRemoveProject != null && proj != null) ({ removingProject = proj }) else null,
+                            )
                         }
                         rowItems(ps.ids.mapNotNull { projectRowOf[it] })
                     }
                     // The archive's end while more pages wait: loads the next one when it scrolls into view (the first
                     // when the Archive opens). Its key changes with each page, so the next end loads again.
                     if (segment == Segment.ARCHIVE && (archiveMore || rows.isEmpty())) item(key = "archive-more-${tasks.size}") {
-                        androidx.compose.runtime.LaunchedEffect(tasks.size) { onArchiveMore() }
+                        LaunchedEffect(tasks.size) { onArchiveMore() }
                         if (archiveMore) SkeletonRows(if (rows.isEmpty()) 5 else 2)
                     }
                     botsSection(botRows, botFolds, onOpen)
@@ -421,16 +528,161 @@ fun TaskListScreen(
                             onSegment,
                         )
                     }
+                    }
                 }
             }
         }
     }
+
+    // Rename chat dialog (row.rename)
+    renamingTask?.let { t ->
+        AlertDialog(
+            onDismissRequest = { renamingTask = null },
+            title = { Text(tr("Rename chat")) },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text(tr("Title")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val next = renameText.trim()
+                    renamingTask = null
+                    if (next.isNotEmpty() && next != t.title) onRename?.invoke(t, next)
+                }) { Text(tr("Rename")) }
+            },
+            dismissButton = { TextButton(onClick = { renamingTask = null }) { Text(tr("Cancel")) } },
+        )
+    }
+
+    // Move to project dialog (row.move-project)
+    movingTask?.let { t ->
+        val list = projects?.projects.orEmpty()
+        val cur = projects?.let { dev.taskdesk.mobile.Projects.projectOf(it, t) }
+        AlertDialog(
+            onDismissRequest = { movingTask = null },
+            title = { Text(tr("Move to project")) },
+            text = {
+                Column {
+                    list.forEach { proj ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                movingTask = null
+                                onMoveProject?.invoke(t, proj.id)
+                            }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Glyphs.Folder, null, tint = p.inkMuted, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(proj.name, color = p.ink, modifier = Modifier.weight(1f))
+                            if (cur == proj.id) Icon(Icons.Filled.Check, null, tint = p.ink, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    HorizontalDivider(color = p.line)
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            movingTask = null
+                            onMoveProject?.invoke(t, null)
+                        }.padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(tr("No project"), color = p.inkMuted, modifier = Modifier.weight(1f))
+                        if (cur == null) Icon(Icons.Filled.Check, null, tint = p.ink, modifier = Modifier.size(18.dp))
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { movingTask = null }) { Text(tr("Cancel")) } },
+        )
+    }
+
+    // Later presets dialog from the row menu (row.remind-evening)
+    remindingTask?.let { t ->
+        val presets = remember(t.id) { dev.taskdesk.mobile.RemindTimes.presets() }
+        AlertDialog(
+            onDismissRequest = { remindingTask = null },
+            title = { Text(tr("Later")) },
+            text = {
+                Column {
+                    presets.forEach { pr ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                remindingTask = null
+                                onRemindAt?.invoke(t, pr.at)
+                            }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(pr.label, color = p.ink, modifier = Modifier.weight(1f))
+                            Text(dev.taskdesk.mobile.RemindTimes.text(pr.at), style = MaterialTheme.typography.bodySmall, color = p.inkFaint)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { remindingTask = null }) { Text(tr("Cancel")) } },
+        )
+    }
+
+    // Create / edit / remove project dialogs (projects.manage)
+    if (creatingProject && onCreateProject != null) {
+        ProjectEditDialog(
+            project = null,
+            folders = folders,
+            onDismiss = { creatingProject = false },
+            onSave = { name, cwd, instructions, icon, color ->
+                onCreateProject(name, cwd, instructions, icon, color)
+                creatingProject = false
+            },
+        )
+    }
+    editingProject?.let { proj ->
+        if (onEditProject != null) {
+            ProjectEditDialog(
+                project = proj,
+                folders = folders,
+                onDismiss = { editingProject = null },
+                onSave = { _, cwd, instructions, icon, color ->
+                    onEditProject(proj.id, cwd, instructions, icon, color)
+                    editingProject = null
+                },
+                onRemove = if (onRemoveProject != null) ({ editingProject = null; removingProject = proj }) else null,
+            )
+        }
+    }
+    removingProject?.let { proj ->
+        AlertDialog(
+            onDismissRequest = { removingProject = null },
+            title = { Text(tr("Remove project {name}", "name" to proj.name)) },
+            text = { Text(tr("Remove the project (its chats stay)")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = proj
+                    removingProject = null
+                    scope.launch { runCatching { onRemoveProject?.invoke(target.id) } }
+                }) { Text(tr("Remove project"), color = p.danger) }
+            },
+            dismissButton = { TextButton(onClick = { removingProject = null }) { Text(tr("Cancel")) } },
+        )
+    }
 }
 
 /** A project's heading in the task list: a tap folds it (the chevron says which way), the count shows always; the
- *  menu opens the project's page or starts a task in it. */
+ *  menu opens the project's page, starts a task in it, edits or removes it. */
 @Composable
-private fun ProjectHead(name: String, count: Int, folded: Boolean, onFold: () -> Unit, onOpen: (() -> Unit)?, onNew: (() -> Unit)?) {
+private fun ProjectHead(
+    name: String,
+    count: Int,
+    folded: Boolean,
+    onFold: () -> Unit,
+    onOpen: (() -> Unit)?,
+    onNew: (() -> Unit)?,
+    onEdit: (() -> Unit)? = null,
+    onRemove: (() -> Unit)? = null,
+) {
     val p = LocalPalette.current
     var menu by remember { mutableStateOf(false) }
     Row(
@@ -445,11 +697,13 @@ private fun ProjectHead(name: String, count: Int, folded: Boolean, onFold: () ->
             Text("$count", style = MaterialTheme.typography.labelMedium, color = p.inkFaint, modifier = Modifier.padding(start = 6.dp))
         }
         if (onNew != null) IconButton(onClick = onNew) { Icon(Icons.Filled.Add, tr("New chat in {project}", "project" to name), tint = p.inkMuted, modifier = Modifier.size(20.dp)) }
-        if (onOpen != null || onNew != null) Box {
+        if (onOpen != null || onNew != null || onEdit != null || onRemove != null) Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, tr("More"), tint = p.inkMuted, modifier = Modifier.size(20.dp)) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 if (onOpen != null) DropdownMenuItem(text = { Text(tr("Open project")) }, onClick = { menu = false; onOpen() })
                 if (onNew != null) DropdownMenuItem(text = { Text(tr("New chat in {project}", "project" to name)) }, onClick = { menu = false; onNew() })
+                if (onEdit != null) DropdownMenuItem(text = { Text(tr("Project settings")) }, onClick = { menu = false; onEdit() })
+                if (onRemove != null) DropdownMenuItem(text = { Text(tr("Remove project"), color = p.danger) }, onClick = { menu = false; onRemove() })
             }
         }
     }
@@ -523,20 +777,24 @@ private fun SwipeRow(
     pin: ((TaskItem, Boolean) -> Unit)? = null,
     unread: Boolean = false,
     seen: ((TaskItem, Boolean) -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
+    onMoveProject: (() -> Unit)? = null,
+    onLater: (() -> Unit)? = null,
     content: @Composable (menu: (() -> Unit)?) -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
-    val pinItem: @Composable () -> Unit = {
+    val sharedItems: @Composable () -> Unit = {
         if (pin != null) DropdownMenuItem(text = { Text(if (pinned) tr("Unpin") else tr("Pin")) }, onClick = { menu = false; pin(t, !pinned) })
         if (seen != null) DropdownMenuItem(text = { Text(if (unread) tr("Mark as read") else tr("Mark as unread")) }, onClick = { menu = false; seen(t, !unread) })
+        if (onMoveProject != null) DropdownMenuItem(text = { Text(tr("Move to project")) }, onClick = { menu = false; onMoveProject() })
     }
     if (act == null) {
-        // A teammate's task: no swipes, only Pin in the long-press menu.
-        if (pin == null && seen == null) { content(null); return }
+        // A teammate's task: no swipes, only Pin / Mark read / Move to project in the long-press menu.
+        if (pin == null && seen == null && onMoveProject == null) { content(null); return }
         Box {
             content { dev.taskdesk.mobile.Haptics.longPress(haptic); menu = true }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) { pinItem() }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) { sharedItems() }
         }
         return
     }
@@ -570,9 +828,14 @@ private fun SwipeRow(
             },
         ) { Box(Modifier.background(p.bg)) { content { dev.taskdesk.mobile.Haptics.longPress(haptic); menu = true } } }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            pinItem()
+            sharedItems()
+            if (onRename != null) DropdownMenuItem(text = { Text(tr("Rename")) }, onClick = { menu = false; onRename() })
             actions.leading?.let { (name, _) ->
-                DropdownMenuItem(text = { Text(if (name == "remind") tr("Remind in 1 hour") else tr("Unremind")) }, onClick = { menu = false; act(t, name) })
+                if (name == "remind" && onLater != null) {
+                    DropdownMenuItem(text = { Text(tr("Later")) }, onClick = { menu = false; onLater() })
+                } else {
+                    DropdownMenuItem(text = { Text(if (name == "remind") tr("Remind in 1 hour") else tr("Unremind")) }, onClick = { menu = false; act(t, name) })
+                }
             }
             actions.trailing?.let { (name, label) ->
                 DropdownMenuItem(text = { Text(rowActionLabel(label)) }, onClick = { menu = false; act(t, name) })
@@ -786,26 +1049,41 @@ private fun ServerSwitcher(servers: ServerChoice) {
  *  Everyone, on a shared server with Only my tasks off) and Sort into (One list or Projects, while the person has
  *  projects; the same setting as the computer). Tinted while not at the defaults; nothing to pick, no button. */
 @Composable
-private fun ListFilterMenu(who: Who, onWho: (Who) -> Unit, whoShown: Boolean, projects: dev.taskdesk.mobile.ProjectsInfo?, onSort: (String) -> Unit) {
+private fun ListFilterMenu(
+    who: Who,
+    onWho: (Who) -> Unit,
+    whoShown: Boolean,
+    projects: dev.taskdesk.mobile.ProjectsInfo?,
+    onSort: (String) -> Unit,
+    onNewProject: (() -> Unit)? = null,
+) {
     val p = LocalPalette.current
     val hasProjects = projects?.projects?.isNotEmpty() == true
-    if (!whoShown && !hasProjects) return
+    if (!whoShown && projects == null) return
     val sort = if (projects?.sort == "folders") "folders" else "list"
     val active = (whoShown && who == Who.ALL) || (hasProjects && sort == "folders")
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) { Icon(Glyphs.Filter, tr("Sort and filter chats"), tint = if (active) p.info else p.inkMuted) }
-        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             if (whoShown) {
                 FilterHead(tr("Show"))
                 FilterItem(tr("Only mine"), who == Who.MINE) { open = false; onWho(Who.MINE) }
                 FilterItem(tr("Everyone"), who == Who.ALL) { open = false; onWho(Who.ALL) }
             }
-            if (hasProjects) {
-                if (whoShown) androidx.compose.material3.HorizontalDivider()
+            if (projects != null) {
+                if (whoShown) HorizontalDivider()
                 FilterHead(tr("Sort into"))
                 FilterItem(tr("One list"), sort == "list") { open = false; onSort("list") }
                 FilterItem(tr("Projects"), sort == "folders") { open = false; onSort("folders") }
+                if (onNewProject != null) {
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text(tr("New project…")) },
+                        leadingIcon = { Icon(Icons.Filled.Add, null) },
+                        onClick = { open = false; onNewProject() },
+                    )
+                }
             }
         }
     }

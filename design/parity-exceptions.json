@@ -12,7 +12,8 @@
       "new WebSocket(",
       "refreshTasks("
     ],
-    "decision": "Main interface review 2026-12-16, exc-touch / list.refresh"
+    "decision": "Main interface review 2026-12-16, exc-touch / list.refresh",
+    "review": "2026-12-16: Checked while updating iOS pull-to-refresh for project files; web still reloads live over WebSocket without a pull gesture."
   },
   "interface.row.swipe": {
     "on": [

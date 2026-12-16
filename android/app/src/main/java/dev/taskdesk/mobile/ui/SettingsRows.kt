@@ -139,29 +139,62 @@ internal fun DefaultFolderRow(s: PersonalSettings, folders: (suspend () -> List<
         scope.launch { list = runCatching { folders?.invoke() }.getOrNull().orEmpty() }
     }
     if (open) {
-        fun pick(path: String?) { open = false; scope.launch { s.put("defaultFolder", path) } }
-        val rows = FolderSearch.rows(list, q)
-        AlertDialog(
-            onDismissRequest = { open = false },
-            title = { Text(tr(SettingsTree.Behavior.DEFAULT_FOLDER)) },
-            text = {
-                Column {
-                    OutlinedTextField(q, { q = it }, singleLine = true, placeholder = { Text(tr("Search folders, or type a path")) }, modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done))
-                    LazyColumn(Modifier.heightIn(max = 360.dp).padding(top = 8.dp)) {
-                        if (q.isBlank()) item { FolderPick(tr("No default folder"), null, current == null) { pick(null) } }
-                        items(rows, key = { (if (it.typed) "t:" else "f:") + it.path }) { r ->
-                            if (r.typed) FolderPick(tr("Use {path}", "path" to r.path), null, false) { pick(r.path) }
-                            else FolderPick(r.path.trimEnd('/').substringAfterLast('/'), r.path + if (r.recent) " · " + tr("Recent") else "", r.path == current) { pick(r.path) }
-                        }
-                        if (rows.isEmpty() && q.isNotBlank()) item { Text(tr("No folder matches."), color = LocalPalette.current.inkFaint, modifier = Modifier.padding(8.dp)) }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { open = false }) { Text(tr("Cancel")) } },
+        FolderSearchDialog(
+            title = tr(SettingsTree.Behavior.DEFAULT_FOLDER),
+            folders = list,
+            current = current,
+            noneLabel = tr("No default folder"),
+            noneValue = null,
+            onPick = { path -> open = false; scope.launch { s.put("defaultFolder", path) } },
+            onDismiss = { open = false },
         )
     }
+}
+
+/**
+ * Reusable folder search dialog (FolderSearch): searches folders by substring or takes a typed path (~ or /),
+ * with a top "No default folder" or "Automatic" choice.
+ */
+@Composable
+internal fun FolderSearchDialog(
+    title: String,
+    folders: List<Folder>,
+    current: String?,
+    noneLabel: String,
+    noneValue: String?,
+    onPick: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var q by remember { mutableStateOf("") }
+    val rows = FolderSearch.rows(folders, q)
+    val needle = FolderSearch.fold(q.trim())
+    val showNone = needle.isEmpty() || (noneValue != null && (FolderSearch.fold("automatic").contains(needle) || FolderSearch.fold(noneLabel).contains(needle)))
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    q, { q = it }, singleLine = true,
+                    placeholder = { Text(tr("Search folders, or type a path")) },
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                )
+                LazyColumn(Modifier.heightIn(max = 360.dp).padding(top = 8.dp)) {
+                    if (showNone) item { FolderPick(noneLabel, null, current == noneValue) { onPick(noneValue) } }
+                    items(rows, key = { (if (it.typed) "t:" else "f:") + it.path }) { r ->
+                        if (r.typed) FolderPick(tr("Use {path}", "path" to r.path), null, false) { onPick(r.path) }
+                        else FolderPick(r.path.trimEnd('/').substringAfterLast('/'), r.path + if (r.recent) " · " + tr("Recent") else "", r.path == current) { onPick(r.path) }
+                    }
+                    if (rows.isEmpty() && !showNone && q.isNotBlank()) item {
+                        Text(tr("No folder matches."), color = LocalPalette.current.inkFaint, modifier = Modifier.padding(8.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel")) } },
+    )
 }
 
 @Composable

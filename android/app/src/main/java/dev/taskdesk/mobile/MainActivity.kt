@@ -239,6 +239,9 @@ class MainActivity : ComponentActivity() {
                 var projectPage by rememberSaveable { mutableStateOf<String?>(null) }
                 val projectsInfo by store.projects.collectAsState()
                 val foldedProjects by store.foldedProjects.collectAsState()
+                val archiveSearchResults by store.archiveSearchResults.collectAsState()
+                val archiveSearchMore by store.archiveSearchMore.collectAsState()
+                val archiveSearchLoading by store.archiveSearchLoading.collectAsState()
                 // A page of a task's preview: beside the chat when the window has room (a foldable, two screens, a
                 // tablet: ui/Beside.kt), else full screen over the chat.
                 // Kept across folding and unfolding (the activity starts again), so the page stays open.
@@ -393,6 +396,11 @@ class MainActivity : ComponentActivity() {
                         hidden = hiddenRows, updating = updating, refreshing = refreshing,
                         onRefresh = store::pullRefresh, onRowAction = store::listAction, onPin = store::setPin, onSeen = store::markSeen,
                         archiveMore = archiveMore, onArchiveMore = store::loadArchive,
+                        archiveSearchResults = archiveSearchResults, archiveSearchMore = archiveSearchMore, archiveSearchLoading = archiveSearchLoading,
+                        onArchiveSearch = store::searchArchive,
+                        onRename = store::renameRow,
+                        onMoveProject = { t, pid -> store.moveTaskToProject(t.id, pid) },
+                        onRemindAt = store::remindRow,
                         pick = pick,
                         tailscaleNotice = ServerInfo.tailscaleNotice(pairing?.overTailscale == true),
                         // Two servers or more: the current one's name in the top bar, with the others to switch to.
@@ -400,6 +408,10 @@ class MainActivity : ComponentActivity() {
                         projects = projectsInfo, foldedProjects = foldedProjects, onFoldProject = store::toggleProject, onSort = store::setListSort,
                         onOpenProject = { pid -> newTask = false; store.open(null); projectPage = pid },
                         onNewInProject = { pid -> store.loadNewTask(pid); newTaskProject = pid; newTask = true },
+                        onCreateProject = store::createProject,
+                        onEditProject = store::editProject,
+                        onRemoveProject = store::removeProject,
+                        folders = folders,
                         onBrowser = if (pick == null && hasBrowser) ({ liveUrl = "" }) else null,
                         showLater = showLaterTile,
                         showScheduled = showScheduledTile,
@@ -523,9 +535,11 @@ class MainActivity : ComponentActivity() {
                                 developer = personal.developer,
                                 onBack = close,
                                 onDictate = store::dictate,
-                                onStart = { n -> store.newTask(n.prompt, n.cwd, n.place, n.provider, n.modelId, n.files, n.voice, n.incognito, n.traits, n.projectId) { newTask = false } },
+                                onStart = { n -> store.newTask(n.prompt, n.cwd, n.place, n.provider, n.modelId, n.files, n.voice, n.incognito, n.traits, n.projectId, n.repeatCron, n.tz) { newTask = false } },
                                 onOpenTask = { tid -> close(); store.refresh(); store.open(tid) },
                                 project = (newTaskProject ?: shared?.projectId)?.let { pid -> projectsInfo?.projects?.firstOrNull { it.id == pid } },
+                                projects = projectsInfo?.projects.orEmpty(),
+                                onCreateProject = store::createProject,
                                 moreWaiting = waitingDrafts.isNotEmpty(),
                                 loading = newTaskLoading,
                                 modelsLoaded = modelsLoaded,
@@ -627,6 +641,12 @@ class MainActivity : ComponentActivity() {
                             dev.taskdesk.mobile.ui.ProjectScreen(
                                 projectsInfo!!.projects.first { it.id == pid },
                                 load = { api.projectTasks(pid) },
+                                loadFiles = { api.projectFiles(pid) },
+                                onAddFile = { name, text -> api.addProjectFile(pid, name, text) },
+                                onRemoveFile = { fileId -> api.removeProjectFile(pid, fileId) },
+                                onEdit = { cwd, instructions, icon, color -> store.editProject(pid, cwd, instructions, icon, color) },
+                                onRemove = { store.removeProject(pid) },
+                                folders = folders,
                                 offline = offline,
                                 person = Viewer.of(me).person ?: "",
                                 onBack = { projectPage = null },

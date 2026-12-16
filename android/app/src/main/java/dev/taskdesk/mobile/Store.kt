@@ -169,6 +169,68 @@ class Store(app: Application) : AndroidViewModel(app) {
                 .onFailure { projects.value = was; toast.value = Toast(tr("Could not change how the list sorts.")) }
         }
     }
+
+    /** Create a new project (POST /api/projects/change). Returns the new project's id. */
+    suspend fun createProject(name: String, cwd: String = "", instructions: String = "", icon: String? = null, color: String? = null): String? {
+        val p = pairing.value ?: throw IllegalStateException(tr("Offline · view only"))
+        val body = buildMap<String, Any?> {
+            put("action", "create")
+            put("name", name)
+            put("cwd", cwd)
+            put("instructions", instructions)
+            if (icon != null) put("icon", icon)
+            if (color != null) put("color", color)
+        }
+        val res = Api(p).changeProject(body)
+        projects.value = res.sidebar
+        projectsAt = System.currentTimeMillis()
+        return res.id
+    }
+
+    /** Edit a project's folder, instructions, icon and color (POST /api/projects/change). */
+    suspend fun editProject(id: String, cwd: String, instructions: String, icon: String?, color: String?) {
+        val p = pairing.value ?: throw IllegalStateException(tr("Offline · view only"))
+        val body = buildMap<String, Any?> {
+            put("action", "edit")
+            put("id", id)
+            put("cwd", cwd)
+            put("instructions", instructions)
+            if (icon != null) put("icon", icon)
+            if (color != null) put("color", color)
+        }
+        val res = Api(p).changeProject(body)
+        projects.value = res.sidebar
+        projectsAt = System.currentTimeMillis()
+    }
+
+    /** Remove a project; its chats stay (POST /api/projects/change). */
+    suspend fun removeProject(id: String) {
+        val p = pairing.value ?: throw IllegalStateException(tr("Offline · view only"))
+        val res = Api(p).changeProject(mapOf("action" to "remove", "id" to id))
+        projects.value = res.sidebar
+        projectsAt = System.currentTimeMillis()
+    }
+
+    /** Move a chat into a project (or out of projects when `projectId` is null). */
+    fun moveTaskToProject(taskId: String, projectId: String?) {
+        val p = pairing.value ?: return
+        val was = projects.value ?: return
+        val nextMap = if (projectId != null) was.taskProjects + (taskId to projectId) else was.taskProjects - taskId
+        projects.value = was.copy(taskProjects = nextMap)
+        viewModelScope.launch {
+            runCatching { Api(p).changeProject(mapOf("action" to "move", "task" to taskId, "id" to projectId)) }
+                .onSuccess { res ->
+                    projects.value = res.sidebar
+                    projectsAt = System.currentTimeMillis()
+                    val pname = projectId?.let { id -> res.sidebar.projects.firstOrNull { it.id == id }?.name }
+                    toast.value = Toast(if (pname != null) tr("Moved to {project}", "project" to pname) else tr("Removed from project"))
+                }
+                .onFailure { e ->
+                    projects.value = was
+                    toast.value = Toast(e.message ?: tr("Failed."))
+                }
+        }
+    }
     /** The person's own settings the phone applies (PersonalPrefs.kt): read with /api/me, once a minute and whenever
      *  Settings reads or saves them, so a switch there changes the list at once. */
     val personal = MutableStateFlow(PersonalPrefs())
@@ -1419,6 +1481,52 @@ class Store(app: Application) : AndroidViewModel(app) {
     /** The error line's text when a read (refreshNow) put it there: the next read that works takes it away. */
     private var readError: String? = null
 
+    /** Server-side search of archived chats (GET /api/tasks/archive?q=). */
+    val archiveSearchResults = MutableStateFlow<List<TaskItem>>(emptyList())
+    val archiveSearchMore = MutableStateFlow(false)
+    val archiveSearchLoading = MutableStateFlow(false)
+    private var archiveSearchQuery = ""
+    private var archiveSearchCursor: String? = null
+    private var archiveSearchGen = 0
+
+    fun searchArchive(query: String, first: Boolean = true) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            archiveSearchGen++
+            archiveSearchQuery = ""
+            archiveSearchCursor = null
+            archiveSearchResults.value = emptyList()
+            archiveSearchMore.value = false
+            archiveSearchLoading.value = false
+            return
+        }
+        val p = pairing.value ?: return
+        if (!first && (archiveSearchLoading.value || !archiveSearchMore.value || archiveSearchQuery != q)) return
+        if (first) {
+            archiveSearchGen++
+            archiveSearchQuery = q
+            archiveSearchCursor = null
+            archiveSearchResults.value = emptyList()
+            archiveSearchMore.value = false
+        }
+        val gen = archiveSearchGen
+        archiveSearchLoading.value = true
+        viewModelScope.launch {
+            try {
+                val page = Api(p).archive(if (first) null else archiveSearchCursor, q)
+                if (archiveSearchGen != gen) return@launch
+                archiveSearchResults.value = if (first) page.tasks else TaskListMerge.some(archiveSearchResults.value, page.tasks)
+                archiveSearchCursor = page.next
+                archiveSearchMore.value = page.next != null
+                tasks.value = TaskListMerge.some(tasks.value, page.tasks)
+            } catch (e: Exception) {
+                ErrorLog.add("Searching the archive failed", e)
+            } finally {
+                if (archiveSearchGen == gen) archiveSearchLoading.value = false
+            }
+        }
+    }
+
     /** The archive's next page: the first when the Archive opens, then one each time its end scrolls into view. */
     fun loadArchive() {
         val p = pairing.value ?: return
@@ -1459,6 +1567,12 @@ class Store(app: Application) : AndroidViewModel(app) {
         archiveCursor = null
         archiveStarted = false
         archiveMore.value = true
+        archiveSearchGen++
+        archiveSearchQuery = ""
+        archiveSearchCursor = null
+        archiveSearchResults.value = emptyList()
+        archiveSearchMore.value = false
+        archiveSearchLoading.value = false
     }
 
     /** The ids of new tasks that did not start, by their text (`newTask`). */
@@ -1473,7 +1587,7 @@ class Store(app: Application) : AndroidViewModel(app) {
      * text and files back to New task and says "Not started". A voice task goes through the voice outbox
      * (`newVoiceTask`). `provider`/`model`: the picked model ("auto": Automatic; null: the default).
      */
-    fun newTask(prompt: String, cwd: String, place: String?, provider: String? = null, model: String? = null, files: List<Uri> = emptyList(), voice: ByteArray? = null, incognito: Boolean = false, traits: Map<String, kotlinx.serialization.json.JsonPrimitive>? = null, projectId: String? = null, done: () -> Unit) {
+    fun newTask(prompt: String, cwd: String, place: String?, provider: String? = null, model: String? = null, files: List<Uri> = emptyList(), voice: ByteArray? = null, incognito: Boolean = false, traits: Map<String, kotlinx.serialization.json.JsonPrimitive>? = null, projectId: String? = null, repeatCron: String? = null, tz: String? = null, done: () -> Unit) {
         val p = pairing.value ?: return
         if ((prompt.isBlank() && voice == null && files.isEmpty()) || (cwd.isBlank() && !incognito)) return
         val project = projectId?.takeIf { !incognito }
@@ -1495,7 +1609,7 @@ class Store(app: Application) : AndroidViewModel(app) {
             try {
                 val api = Api(p)
                 val paths = files.map { upload(api, it) }
-                api.newTask(Attachments.compose(text, paths), cwd, place, provider = provider, model = model, id = id, incognito = incognito, traits = traits, projectId = project)
+                api.newTask(Attachments.compose(text, paths), cwd, place, provider = provider, model = model, id = id, incognito = incognito, traits = traits, projectId = project, repeatCron = if (incognito) null else repeatCron, tz = if (incognito || repeatCron.isNullOrBlank()) null else tz)
                 starting.remove(id)
                 refreshNow()
             } catch (e: Exception) {
@@ -1549,6 +1663,25 @@ class Store(app: Application) : AndroidViewModel(app) {
                 "remind" -> toast.value = Toast(tr("Reminder set · back {when}", "when" to RemindTimes.text(until)), undo = { action(id, "unremind") })
             }
         }
+    }
+
+    /** Remind a chat at a chosen time from the row menu (all Later presets). */
+    fun remindRow(t: TaskItem, until: Long) {
+        val id = t.id
+        hidden.value = hidden.value + id
+        viewModelScope.launch {
+            val ok = call { it.action(id, "remind", mapOf("until" to until)) }
+            hidden.value = hidden.value - id
+            if (ok) toast.value = Toast(tr("Reminder set · back {when}", "when" to RemindTimes.text(until)), undo = { action(id, "unremind") })
+        }
+    }
+
+    /** Rename a chat from the row menu. */
+    fun renameRow(t: TaskItem, title: String) {
+        val next = title.trim()
+        if (next.isEmpty() || next == t.title) return
+        tasks.value = tasks.value.map { if (it.id == t.id) it.copy(title = next) else it }
+        act(t.id, "rename", mapOf("title" to next)) { ok -> if (!ok) refresh() }
     }
 
     /** Pin or unpin a task for me (POST /api/tasks/<id>/pin {on}); the list moves it at once. */

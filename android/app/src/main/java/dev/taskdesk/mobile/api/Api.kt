@@ -251,9 +251,13 @@ class Api(private val pairing: Pairing) {
     /** A notification may reference an archived task outside the pages loaded on this phone. */
     suspend fun task(id: String): TaskItem = json.decodeFromString(TaskItem.serializer(), send("/api/tasks/${enc(id)}"))
 
-    /** One page of the archive, newest first (`before`: the last page's `next`). */
-    suspend fun archive(before: String? = null): ArchivePage =
-        json.decodeFromString(ArchivePage.serializer(), send("/api/tasks/archive" + (before?.let { "?before=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: "")))
+    /** One page of the archive, newest first (`before`: the last page's `next`; `query`: server-side search). */
+    suspend fun archive(before: String? = null, query: String? = null): ArchivePage {
+        val q = query?.trim().orEmpty()
+        val path = if (q.isNotEmpty()) "/api/tasks/archive?q=${enc(q)}" + (before?.let { "&before=${enc(it)}" } ?: "")
+        else "/api/tasks/archive" + (before?.let { "?before=${enc(it)}" } ?: "")
+        return json.decodeFromString(ArchivePage.serializer(), send(path))
+    }
     /** The person's projects (GET /api/projects); null: an older server without projects (404), the list stays as it was. */
     suspend fun projects(): dev.taskdesk.mobile.ProjectsInfo? = try {
         json.decodeFromString(dev.taskdesk.mobile.ProjectsInfo.serializer(), send("/api/projects"))
@@ -263,6 +267,20 @@ class Api(private val pairing: Pairing) {
     /** How the list sorts ("list" or "folders"), alone (POST /api/settings/sidebar-sort); the projects as saved. */
     suspend fun setListSort(sort: String): dev.taskdesk.mobile.ProjectsInfo? =
         json.decodeFromString(dev.taskdesk.mobile.ProjectsInfo.serializer(), send("/api/settings/sidebar-sort", "POST", mapOf("sort" to sort)))
+    @kotlinx.serialization.Serializable
+    data class ProjectChangeResult(val sidebar: dev.taskdesk.mobile.ProjectsInfo, val id: String? = null)
+    @kotlinx.serialization.Serializable
+    data class ProjectFile(val id: String, val name: String)
+    /** Single-project change (create, edit, remove, move chat): POST /api/projects/change. */
+    suspend fun changeProject(body: Map<String, Any?>): ProjectChangeResult =
+        json.decodeFromString(ProjectChangeResult.serializer(), send("/api/projects/change", "POST", body))
+    /** Reference text files of a project (GET/POST /api/projects/<id>/files). */
+    suspend fun projectFiles(id: String): List<ProjectFile> =
+        json.decodeFromString(ListSerializer(ProjectFile.serializer()), send("/api/projects/${enc(id)}/files"))
+    suspend fun addProjectFile(id: String, name: String, text: String): List<ProjectFile> =
+        json.decodeFromString(ListSerializer(ProjectFile.serializer()), send("/api/projects/${enc(id)}/files", "POST", mapOf("name" to name, "text" to text)))
+    suspend fun removeProjectFile(id: String, fileId: String): List<ProjectFile> =
+        json.decodeFromString(ListSerializer(ProjectFile.serializer()), send("/api/projects/${enc(id)}/files", "POST", mapOf("remove" to fileId)))
     /** A project's chats of mine, archived ones too (GET /api/tasks?project=<id>). */
     suspend fun projectTasks(id: String): List<TaskItem> =
         json.decodeFromString(ListSerializer(TaskItem.serializer()), send("/api/tasks?project=" + enc(id)))
@@ -502,11 +520,15 @@ class Api(private val pairing: Pairing) {
      *  `incognito`: the agent runs in a box of its own (no folder, place or model). `id` is also the send's
      *  Idempotency-Key, so a try whose answer was lost never starts a second task (#984). `projectId`: the task goes
      *  into that project (Projects.kt). */
-    suspend fun newTask(prompt: String, cwd: String, place: String?, provider: String? = null, model: String? = null, voice: String? = null, id: String? = null, incognito: Boolean = false, traits: Map<String, JsonPrimitive>? = null, projectId: String? = null): TaskItem =
+    suspend fun newTask(prompt: String, cwd: String, place: String?, provider: String? = null, model: String? = null, voice: String? = null, id: String? = null, incognito: Boolean = false, traits: Map<String, JsonPrimitive>? = null, projectId: String? = null, repeatCron: String? = null, tz: String? = null): TaskItem =
         json.decodeFromString(TaskItem.serializer(), send("/api/tasks", "POST", buildMap {
             put("prompt", prompt); put("cwd", if (incognito) "" else cwd)
             // A task in a project: the project's folder replaces Automatic (an explicit folder wins), its instructions go along.
             if (projectId != null && !incognito) put("projectId", projectId)
+            if (!repeatCron.isNullOrBlank() && !incognito && voice == null) {
+                putAll(mapOf("repeat" to mapOf("cron" to repeatCron)))
+                if (!tz.isNullOrBlank()) put("tz", tz)
+            }
             if (id != null) put("id", id)
             if (incognito) put("incognito", true)
             if (place != null && !incognito) put("place", place)

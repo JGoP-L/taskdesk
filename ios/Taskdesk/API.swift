@@ -1436,10 +1436,19 @@ struct API {
         if r.notModified { return (nil, r.etag ?? etag) }
         return (try Perf.interval("list decode") { try JSONDecoder().decode([TaskItem].self, from: r.data) }, r.etag)
     }
-    /// One page of the archive, newest first (`before`: the last page's `next`; nil `next`: no more).
-    func archive(before: String? = nil) async throws -> ArchivePage {
-        var path = "/api/tasks/archive"
-        if let before, let q = before.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) { path += "?before=\(q)" }
+    /// One page of the archive, newest first (`before`: the last page's `next`; `query`: server-side search).
+    func archive(before: String? = nil, query: String? = nil) async throws -> ArchivePage {
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&+=#?"))
+        let q = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let bEnc = before?.addingPercentEncoding(withAllowedCharacters: allowed)
+        let qEnc = q.isEmpty ? nil : q.addingPercentEncoding(withAllowedCharacters: allowed)
+        let path: String = if let qEnc {
+            "/api/tasks/archive?q=\(qEnc)" + (bEnc.map { "&before=\($0)" } ?? "")
+        } else if let bEnc {
+            "/api/tasks/archive?before=\(bEnc)"
+        } else {
+            "/api/tasks/archive"
+        }
         return try JSONDecoder().decode(ArchivePage.self, from: await send(path, timeout: 15))
     }
     func events(_ id: String) async throws -> [ChatEvent] { try JSONDecoder().decode([ChatEvent].self, from: await send("/api/tasks/\(id)/events")) }
@@ -1458,6 +1467,22 @@ struct API {
     /// How the list sorts ("list" or "folders"), alone (POST /api/settings/sidebar-sort); the projects as saved.
     func setListSort(_ sort: String) async throws -> ProjectsInfo? {
         try JSONDecoder().decode(ProjectsInfo.self, from: await send("/api/settings/sidebar-sort", method: "POST", body: ["sort": sort], timeout: 15))
+    }
+    struct ProjectChangeResponse: Codable { var sidebar: ProjectsInfo; var id: String? }
+    /// Single-project change (create, edit, remove, move chat): POST /api/projects/change.
+    func changeProject(_ body: [String: Any]) async throws -> ProjectChangeResponse {
+        try JSONDecoder().decode(ProjectChangeResponse.self, from: await send("/api/projects/change", method: "POST", body: body, timeout: 15))
+    }
+    /// Reference text files of a project (GET/POST /api/projects/<id>/files).
+    struct ProjectFile: Codable, Equatable, Identifiable { var id: String; var name: String }
+    func projectFiles(_ id: String) async throws -> [ProjectFile] {
+        try JSONDecoder().decode([ProjectFile].self, from: await send("/api/projects/\(API.pathPart(id))/files", timeout: 15))
+    }
+    func addProjectFile(_ id: String, name: String, text: String) async throws -> [ProjectFile] {
+        try JSONDecoder().decode([ProjectFile].self, from: await send("/api/projects/\(API.pathPart(id))/files", method: "POST", body: ["name": name, "text": text], timeout: 15))
+    }
+    func removeProjectFile(_ id: String, fileId: String) async throws -> [ProjectFile] {
+        try JSONDecoder().decode([ProjectFile].self, from: await send("/api/projects/\(API.pathPart(id))/files", method: "POST", body: ["remove": fileId], timeout: 15))
     }
     /// A project's chats, the archived ones too (the person's own; the same slim shape as the list).
     func projectTasks(_ id: String) async throws -> [TaskItem] {
@@ -1850,10 +1875,15 @@ struct API {
     /// `provider`/`model`: the model picked on New task (none: the default model; "auto": Automatic); `traits` its
     /// options (reasoning, speed, …), not for an incognito task.
     func newTask(prompt: String, cwd: String, place: String? = nil, id: String? = nil, incognito: Bool = false, voice: String? = nil, voiceText: Bool = false,
-                 provider: String? = nil, model: String? = nil, traits: ModelOptions.Traits? = nil, projectId: String? = nil) async throws -> TaskItem {
+                 provider: String? = nil, model: String? = nil, traits: ModelOptions.Traits? = nil, projectId: String? = nil,
+                 repeatCron: String? = nil, tz: String? = nil) async throws -> TaskItem {
         var body: [String: Any] = ["prompt": prompt, "cwd": cwd]
         // In a project: the project's folder replaces Automatic (server routes/tasks.ts); an incognito task has none.
         if let projectId, !incognito { body["projectId"] = projectId }
+        if let repeatCron, !repeatCron.isEmpty, !incognito, voice == nil {
+            body.merge(["repeat": ["cron": repeatCron]]) { _, b in b }
+            if let tz, !tz.isEmpty { body["tz"] = tz }
+        }
         if let provider, !provider.isEmpty { body["provider"] = provider }
         if let model, !model.isEmpty { body["model"] = model }
         if let traits, !traits.isEmpty, !incognito { body["traits"] = traits.mapValues { v -> Any in v.string ?? v.isOn } }

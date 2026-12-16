@@ -479,9 +479,10 @@ export function allowed(method: string, parts: string[]): boolean {
   if (parts[1] === 'dictate') return (method === 'POST' || (method === 'GET' && parts.length === 2)) && (parts.length === 2 || (parts.length === 3 && parts[2] === 'cleanup'));
   // GET: only a project's chats (`?project=`, the list itself is answered above); POST: a new task (in a project too).
   if (parts[1] === 'tasks' && parts.length === 2) return method === 'POST' || method === 'GET';
-  // Projects (web/projects.ts): the person's projects and which chat is in which, read only (changing them stays on the
-  // computer's app).
+  // The person's own projects and reference files. Only individual project changes, never the full settings route.
   if (parts[1] === 'projects' && parts.length === 2) return method === 'GET';
+  if (parts[1] === 'projects' && parts.length === 3 && parts[2] === 'change') return method === 'POST';
+  if (parts[1] === 'projects' && parts.length === 4 && /^[\w-]{1,300}$/.test(parts[2]) && parts[3] === 'files') return method === 'GET' || method === 'POST';
   // The list's filter menu: one list or by projects (only the sort, never the projects).
   if (parts[1] === 'settings' && parts.length === 3 && parts[2] === 'sidebar-sort') return method === 'POST';
   // The phone can write specific personal settings through their dedicated routes.

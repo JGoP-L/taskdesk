@@ -112,6 +112,10 @@ struct FolderSearchView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     let current: String?
+    var title: String? = nil
+    var noneLabel: String? = nil
+    var noneValue: String? = nil
+    var initialFolders: [Folder]? = nil
     let pick: (String?) -> Void
     @State private var folders: [Folder] = []
     @State private var loaded = false
@@ -119,9 +123,12 @@ struct FolderSearchView: View {
 
     var body: some View {
         let rows = FolderSearch.rows(folders, q)
+        let needle = FolderSearch.fold(q.trimmingCharacters(in: .whitespaces))
+        let topLabel = noneLabel ?? tr("No default folder")
+        let showTop = needle.isEmpty || (noneValue != nil && (FolderSearch.fold("automatic").contains(needle) || FolderSearch.fold(topLabel).contains(needle)))
         List {
-            if q.isEmpty {
-                row(tr("No default folder"), nil, on: current == nil)
+            if showTop {
+                row(topLabel, noneValue, on: current == noneValue)
             }
             if let t = rows.first(where: \.typed) {
                 row(tr("Use {path}", ["path": t.path]), t.path, on: false)
@@ -135,14 +142,23 @@ struct FolderSearchView: View {
                 Section(tr("Repositories")) { ForEach(repos, id: \.path) { f in row(DefaultFolderRow.name(f.path), f.path, on: f.path == current, sub: f.path) } }
             }
             if !loaded { Section { SkeletonRows(count: 4) } }
-            else if rows.isEmpty && !q.isEmpty { Text(tr("No folder matches.")).foregroundStyle(.secondary) }
+            else if rows.isEmpty && !showTop && !q.isEmpty { Text(tr("No folder matches.")).foregroundStyle(.secondary) }
         }
         .searchable(text: $q, prompt: tr("Search folders, or type a path"))
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
-        .navigationTitle(tr(SettingsTree.Behavior.defaultFolder))
+        .navigationTitle(title ?? tr(SettingsTree.Behavior.defaultFolder))
         .navigationBarTitleDisplayMode(.inline)
-        .task { folders = (try? await store.api?.folders()) ?? []; loaded = true }
+        .task {
+            if let initial = initialFolders, !initial.isEmpty {
+                folders = initial
+                loaded = true
+            }
+            if let fresh = try? await store.api?.folders() {
+                folders = fresh
+            }
+            loaded = true
+        }
     }
 
     private func row(_ title: String, _ path: String?, on: Bool, sub: String? = nil) -> some View {
