@@ -2,6 +2,7 @@ package dev.taskdesk.mobile.ui
 
 import dev.taskdesk.mobile.tr
 import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -147,9 +148,9 @@ fun BotTiles(b: BotStats, onOpen: () -> Unit) {
     }
 }
 
-/** Under a queued message (the agent has not read it yet): Send now (stop the turn and send it) and Cancel. */
+/** Under a queued message (the agent has not read it yet): Send now (stop the turn and send it), Edit (back into the reply box) and Cancel. */
 @Composable
-fun QueuedBar(sendingNow: Boolean, enabled: Boolean, onSendNow: () -> Unit, onCancel: () -> Unit) {
+fun QueuedBar(sendingNow: Boolean, enabled: Boolean, onSendNow: () -> Unit, onCancel: () -> Unit, editing: Boolean = false, onEdit: (() -> Unit)? = null) {
     val p = LocalPalette.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
@@ -159,6 +160,13 @@ fun QueuedBar(sendingNow: Boolean, enabled: Boolean, onSendNow: () -> Unit, onCa
         if (sendingNow) ShimmerText(tr("Sending now…"), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelSmall)
         else {
             TextButton(onClick = onSendNow, enabled = enabled) { Text(tr("Send now"), style = MaterialTheme.typography.labelMedium) }
+            if (onEdit != null) {
+                TextButton(
+                    onClick = onEdit,
+                    enabled = enabled && !editing,
+                    modifier = Modifier.semantics { contentDescription = tr("Edit: back into the reply box, out of the queue") },
+                ) { Text(tr("Edit"), style = MaterialTheme.typography.labelMedium) }
+            }
             TextButton(onClick = onCancel, enabled = enabled) { Text(tr("Cancel"), style = MaterialTheme.typography.labelMedium) }
         }
     }

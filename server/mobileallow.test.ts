@@ -545,3 +545,13 @@ test('Settings parity: Settings › GitHub on the phone reads and changes the Gi
     ['POST', '/api/github/logout/x'],
   ] as const) assert.equal(ok(m, p), false, `${m} ${p}`);
 });
+
+test('Message actions parity: the phone may react to a message, take back a queued one, and read a tool step input as JSON', () => {
+  assert.equal(ok('POST', '/api/tasks/t1/react'), true);
+  assert.equal(ok('GET', '/api/tasks/t1/react'), false);
+  assert.equal(ok('POST', '/api/tasks/t1/cancel-queued'), true);
+  assert.equal(ok('GET', '/api/tasks/t1/events/e1/input'), true);
+  assert.equal(ok('POST', '/api/tasks/t1/events/e1/input'), false);
+  assert.equal(ok('GET', '/api/tasks/t1/events/e1/other'), false);
+  assert.equal(ok('GET', '/api/tasks/t1/events/e1'), false);
+});

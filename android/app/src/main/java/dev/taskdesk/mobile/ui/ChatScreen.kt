@@ -84,8 +84,13 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import dev.taskdesk.mobile.Attachments
+import dev.taskdesk.mobile.ChatLinks
+import dev.taskdesk.mobile.Cites
+import dev.taskdesk.mobile.QueuedEdit
 import dev.taskdesk.mobile.Quote
 import dev.taskdesk.mobile.Quotes
+import dev.taskdesk.mobile.Reactions
+import dev.taskdesk.mobile.ToolInputJson
 import kotlinx.coroutines.launch
 import dev.taskdesk.mobile.Cards
 import dev.taskdesk.mobile.Media
@@ -243,7 +248,13 @@ fun ChatScreen(
     var renaming by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
+    var showLinks by remember { mutableStateOf(false) }
     var files by remember(task?.id) { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    val speaker = rememberMessageSpeaker()
+    var pendingReacts by remember(task?.id) { mutableStateOf<Map<String, List<Reactions.Pending>>>(emptyMap()) }
+    var editingQueued by remember(task?.id) { mutableStateOf(emptySet<String>()) }
+    val replies = remember(events) { Cites.repliesTo(events) }
+    val cites = remember(events, me, nameOf) { Cites.resolveAll(events, me, nameOf) }
     // A share sent into this task: the files attached, the text in the box, ready for my message (like WhatsApp).
     LaunchedEffect(task?.id, sharedIn) {
         val s = sharedIn ?: return@LaunchedEffect
@@ -293,13 +304,45 @@ fun ChatScreen(
             st.indices.filter { !st[it].isRemind }.getOrNull(i)?.let { cards.next(d, listOf(it)) }
         }
     }
-    // A tap on a quote: the chat scrolls to the message it quotes (by id, else the newest with that excerpt before the
-    // reply `reply` that carries it).
+    // A tap on a quote or cite/reply chip: the chat scrolls to that message.
+    fun scrollToEvent(id: String) {
+        val at = rows.indexOfFirst { it.id == id }
+        if (at >= 0) scope.launch { list.animateScrollToItem(at) }
+    }
     fun showQuoted(q: Quote, id: String = "", reply: String? = null) {
         val at = rows.indexOfFirst { it.id == id }.takeIf { it >= 0 }
             ?: Quotes.sourceOf(rows.filter { it.kind == "user" || it.kind == "assistant" }, q, reply)?.let { src -> rows.indexOfFirst { it.id == src.id } }
             ?: -1
         if (at >= 0) scope.launch { list.animateScrollToItem(at) }
+    }
+    fun reactTo(eventId: String, emoji: String, on: Boolean) {
+        if (offline || task == null || archived) return
+        val pItem = Reactions.Pending(emoji, on)
+        pendingReacts = pendingReacts + (eventId to (pendingReacts[eventId].orEmpty() + pItem))
+        actions.act("react", mapOf("eventId" to eventId, "emoji" to emoji, "on" to on)) {
+            val cur = pendingReacts[eventId].orEmpty()
+            val idx = cur.indexOf(pItem)
+            if (idx >= 0) {
+                val next = cur.toMutableList().apply { removeAt(idx) }
+                pendingReacts = if (next.isEmpty()) pendingReacts - eventId else pendingReacts + (eventId to next)
+            }
+        }
+    }
+    fun editQueuedMessage(e: ChatEvent) {
+        if (offline || task == null || e.id in editingQueued) return
+        editingQueued = editingQueued + e.id
+        actions.act("cancel-queued", mapOf("eventId" to e.id)) { ok ->
+            editingQueued = editingQueued - e.id
+            if (ok) {
+                cancelled = cancelled + e.id
+                val restored = QueuedEdit.restore(e.text.orEmpty(), events, e.id)
+                if (restored.quote != null) setQuote(restored.quote, restored.sourceId)
+                if (restored.text.isNotEmpty()) {
+                    draft = if (draft.isBlank()) restored.text else restored.text + "\n\n" + draft
+                }
+                focusAsk++
+            }
+        }
     }
     // The agent's newest page until it is opened on this phone (PreviewSeen, kept per task; #1413): the Preview button
     // has a dot and an "Open preview" row sits right above the reply box, also when the person comes to the chat later.
@@ -483,6 +526,7 @@ fun ChatScreen(
                                     HorizontalDivider()
                                 }
                                 if (!archived && task.incognito != true) DropdownMenuItem(text = { Text(tr("Model…")) }, onClick = { menu = false; actions.loadModels(); picking = true })
+                                DropdownMenuItem(text = { Text(tr("Open a link…")) }, onClick = { menu = false; showLinks = true })
                                 DropdownMenuItem(text = { Text(tr("Export as Markdown")) }, onClick = { menu = false; actions.exportMarkdown() })
                                 DropdownMenuItem(text = { Text(tr("Report a bug")) }, onClick = { menu = false; actions.reportBug() })
                             }
@@ -553,22 +597,47 @@ fun ChatScreen(
                 }
                 dev.taskdesk.mobile.ChatLoad.State.CONTENT -> Unit
             }
+            val copyStepInput: (suspend (ChatEvent) -> String)? = task?.id?.let { tid ->
+                previewApi?.let { api -> { ev -> runCatching { api.toolInput(tid, ev.id) }.getOrElse { ToolInputJson.fallback(ev) } } }
+            }
+            val canReact = task != null && !archived && !offline
             items(rows, key = { it.id }) { e ->
                 when (e.kind) {
                     "ask" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { PastAskCard(e, answers[e.id]); MediaList(Media.of(e)) }
                     "done" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { PastDoneCard(e, doneAnswers[e.id]); MediaList(Media.of(e)) }
                     "stack" -> StackRow(e)
-                    "tool", "command" -> ToolGroup(toolRuns[e.id] ?: listOf(e), live = task != null && (task.busy || task.status == "working") && e.id == rows.lastOrNull()?.id)
-                    else -> EventRow(
-                        e,
-                        // Shared server: the name above a message someone else typed.
-                        author = if (e.kind == "user" && e.by == "person" && e.person != null && me != null && e.person != me) nameOf(e.person) else null,
-                        onQuote = { q -> showQuoted(q, reply = e.id) },
-                        onReply = if (task != null && !archived && !offline && Quotes.quotable(e, picks)) ({
-                            setQuote(Quote(Quotes.whoOf(e.kind, e.by, e.person, me, nameOf), Quotes.excerptOf(e.text.orEmpty())), e.id)
-                            focusAsk++
-                        }) else null,
+                    "tool", "command" -> ToolGroup(
+                        toolRuns[e.id] ?: listOf(e),
+                        live = task != null && (task.busy || task.status == "working") && e.id == rows.lastOrNull()?.id,
+                        onCopyInput = copyStepInput,
                     )
+                    else -> {
+                        val isLocal = e.id.startsWith("local-")
+                        val reactAllowed = canReact && !isLocal && e.queued != true
+                        val shownReacts = Reactions.applying(e.reactions, pendingReacts[e.id].orEmpty(), me)
+                        val chips = Reactions.chips(shownReacts, me)
+                        val cite = cites[e.id]
+                        val replyIds = replies[e.id].orEmpty()
+                        EventRow(
+                            e,
+                            // Shared server: the name above a message someone else typed.
+                            author = if (e.kind == "user" && e.by == "person" && e.person != null && me != null && e.person != me) nameOf(e.person) else null,
+                            onQuote = { q -> showQuoted(q, reply = e.id) },
+                            onReply = if (task != null && !archived && !offline && Quotes.quotable(e, picks)) ({
+                                setQuote(Quote(Quotes.whoOf(e.kind, e.by, e.person, me, nameOf), Quotes.excerptOf(e.text.orEmpty())), e.id)
+                                focusAsk++
+                            }) else null,
+                            cite = cite,
+                            onJump = ::scrollToEvent,
+                            replyCount = replyIds.size,
+                            onShowReplies = replyIds.firstOrNull()?.let { target -> { scrollToEvent(target) } },
+                            reactionChips = chips,
+                            canReact = reactAllowed,
+                            onReact = if (reactAllowed) ({ emoji, on -> reactTo(e.id, emoji, on) }) else null,
+                            speaking = speaker.speakingId == e.id,
+                            onSpeak = if (e.kind == "assistant") ({ speaker.toggle(e.id, cite?.body ?: e.text.orEmpty()) }) else null,
+                        )
+                    }
                 }
                 // A voice message on the service: Cancel while it transcribes, Transcribe again once it failed, was
                 // cancelled or heard nothing (POST voice-cancel / voice-retry {event}; VoiceRules.kt, as on the web; #1254).
@@ -584,7 +653,7 @@ fun ChatScreen(
                         },
                     )
                 }
-                // A message the agent has not read yet: Send now or take it back (POST send-now / cancel-queued).
+                // A message the agent has not read yet: Send now, Edit (back into the reply box) or take it back (POST send-now / cancel-queued).
                 if (e.kind == "user" && e.queued == true && task != null && !archived && !e.id.startsWith("local-")) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                     QueuedBar(
                         sendingNow = e.id in sendingNow,
@@ -597,6 +666,8 @@ fun ChatScreen(
                             cancelled = cancelled + e.id
                             actions.act("cancel-queued", mapOf("eventId" to e.id)) { ok -> if (!ok) cancelled = cancelled - e.id }
                         },
+                        editing = e.id in editingQueued,
+                        onEdit = { editQueuedMessage(e) },
                     )
                 }
                 if (e.id == archiveUnder) TextButton(onClick = actions.archive) { Text(tr("Archive##verb")) }
@@ -659,6 +730,13 @@ fun ChatScreen(
     if (picking && task != null) {
         ModelSheet(currentOf(task), models, providers, favorites, onToggleFavorite, onDismiss = { picking = false }, traits = task.traits, onTraits = actions.traits, loaded = modelsLoaded) { prov, m -> picking = false; actions.model(prov, m) }
     }
+    if (showLinks && task != null) {
+        LinkPickerDialog(
+            links = remember(events) { ChatLinks.extract(events) },
+            onOpen = { url -> showLinks = false; openLink(url) },
+            onDismiss = { showLinks = false },
+        )
+    }
     if (renaming && task != null) {
         var title by rememberSaveable(task.id) { mutableStateOf(task.title) }
         AlertDialog(
@@ -692,24 +770,77 @@ fun QuoteBlock(quote: Quote, onClick: (() -> Unit)?, onRemove: (() -> Unit)? = n
     }
 }
 
-/** A long press on a message: Reply (quote it above the reply box) and Copy. */
+/** A long press on a message: quick emoji reactions, Reply (quote it above the reply box), Copy, and Read aloud (assistant). */
 @Composable
-private fun ReplyMenu(text: String, onReply: (() -> Unit)?, content: @Composable () -> Unit) {
-    if (onReply == null) { content(); return }
+private fun ReplyMenu(
+    text: String,
+    onReply: (() -> Unit)?,
+    chips: List<Reactions.Chip> = emptyList(),
+    onReact: ((String, Boolean) -> Unit)? = null,
+    speaking: Boolean = false,
+    onSpeak: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    if (onReply == null && onReact == null && onSpeak == null) { content(); return }
     var open by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
+    val p = LocalPalette.current
     Box(Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { dev.taskdesk.mobile.Haptics.longPress(haptic); open = true }) }) {
         content()
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(text = { Text(tr("Reply")) }, leadingIcon = { Icon(Glyphs.Reply, null) }, onClick = { open = false; onReply() })
+            if (onReact != null) {
+                Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Reactions.QUICK_EMOJI.forEach { emoji ->
+                        val on = chips.any { it.emoji == emoji && it.mine }
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (on) p.surfaceStrong else androidx.compose.ui.graphics.Color.Transparent)
+                                .clickable {
+                                    open = false
+                                    onReact(emoji, !on)
+                                }
+                                .semantics { contentDescription = tr("React with {emoji}", "emoji" to emoji) }
+                                .padding(horizontal = 7.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(emoji, fontSize = 18.sp)
+                        }
+                    }
+                }
+                HorizontalDivider(color = p.line)
+            }
+            if (onReply != null) {
+                DropdownMenuItem(text = { Text(tr("Reply")) }, leadingIcon = { Icon(Glyphs.Reply, null) }, onClick = { open = false; onReply() })
+            }
             DropdownMenuItem(text = { Text(tr("Copy")) }, onClick = { open = false; clipboard.setText(AnnotatedString(text)) })
+            if (onSpeak != null) {
+                DropdownMenuItem(
+                    text = { Text(if (speaking) tr("Stop reading") else tr("Read aloud")) },
+                    onClick = { open = false; onSpeak() },
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun EventRow(e: ChatEvent, author: String? = null, onQuote: (Quote) -> Unit = {}, onReply: (() -> Unit)? = null) {
+private fun EventRow(
+    e: ChatEvent,
+    author: String? = null,
+    onQuote: (Quote) -> Unit = {},
+    onReply: (() -> Unit)? = null,
+    cite: Cites.Resolved? = null,
+    onJump: (String) -> Unit = {},
+    replyCount: Int = 0,
+    onShowReplies: (() -> Unit)? = null,
+    reactionChips: List<Reactions.Chip> = emptyList(),
+    canReact: Boolean = false,
+    onReact: ((String, Boolean) -> Unit)? = null,
+    speaking: Boolean = false,
+    onSpeak: (() -> Unit)? = null,
+) {
     val p = LocalPalette.current
     when (e.kind) {
         // A teammate's message (author set) sits on the left with its name on top; mine stay on the right (web/Chat.tsx).
@@ -723,7 +854,7 @@ private fun EventRow(e: ChatEvent, author: String? = null, onQuote: (Quote) -> U
             val refs = remember(e.text) { Attachments.imageRefs(e.text.orEmpty()) }
             Column(horizontalAlignment = if (author == null) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 author?.let { Text(it, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = p.inkMuted) }
-                ReplyMenu(body, onReply) {
+                ReplyMenu(body, onReply, chips = reactionChips, onReact = onReact) {
                 Column(Modifier.widthIn(max = 320.dp).background(p.bubble, RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     quote?.let { q -> QuoteBlock(q, onClick = { onQuote(q) }) }
                     e.voice?.let { v ->
@@ -746,11 +877,40 @@ private fun EventRow(e: ChatEvent, author: String? = null, onQuote: (Quote) -> U
                 }
                 }
                 MediaList(attached.filter(Media::isMedia))
+                if (reactionChips.isNotEmpty()) {
+                    ReactionChips(reactionChips, canReact = canReact, onToggle = { emoji, on -> onReact?.invoke(emoji, on) })
+                }
+                if (replyCount > 0 && onShowReplies != null) {
+                    Text(
+                        if (replyCount == 1) tr("1 reply") else tr("{n} replies", "n" to replyCount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.inkFaint,
+                        modifier = Modifier
+                            .clickable(onClickLabel = tr("Show the agent's answer"), onClick = onShowReplies)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
-        "assistant" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ReplyMenu(e.text.orEmpty(), onReply) { Markdown(e.text.orEmpty(), Modifier.fillMaxWidth()) }
-            MediaList(Media.of(e))
+        "assistant" -> {
+            val bodyText = cite?.body ?: e.text.orEmpty()
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (cite != null) {
+                    AgentCites(cite, onJump = onJump)
+                }
+                ReplyMenu(bodyText, onReply, chips = reactionChips, onReact = onReact, speaking = speaking, onSpeak = onSpeak) {
+                    Markdown(bodyText, Modifier.fillMaxWidth())
+                }
+                MediaList(Media.of(e))
+                if (speaking && onSpeak != null) {
+                    TextButton(onClick = onSpeak, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                        Text(tr("Stop reading"), style = MaterialTheme.typography.labelMedium, color = p.ink)
+                    }
+                }
+                if (reactionChips.isNotEmpty()) {
+                    ReactionChips(reactionChips, canReact = canReact, onToggle = { emoji, on -> onReact?.invoke(emoji, on) })
+                }
+            }
         }
         "tool" -> ToolGroup(listOf(e))
         "error" -> Text(e.text.orEmpty(), color = p.danger, style = MaterialTheme.typography.bodyMedium)
