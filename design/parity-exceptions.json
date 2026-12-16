@@ -12,7 +12,8 @@
       "new WebSocket(",
       "refreshTasks("
     ],
-    "decision": "Main interface review 2026-12-16, exc-touch / list.refresh"
+    "decision": "Main interface review 2026-12-16, exc-touch / list.refresh",
+    "review": "2026-12-16: InboxView adds touch pull-to-refresh on iOS; the web still reloads over its live connection without a pull gesture."
   },
   "interface.row.swipe": {
     "on": [
@@ -42,7 +43,8 @@
       ".keyboardShortcut(",
       "Key.MetaLeft"
     ],
-    "decision": "Main interface review 2026-12-16, exc-palette / search.palette"
+    "decision": "Main interface review 2026-12-16, exc-palette / search.palette",
+    "review": "2026-12-16: TaskListView adds a hardware-keyboard tab shortcut for Inbox; the phones still have no command palette and expose Inbox actions directly in the UI."
   },
   "interface.chat.share": {
     "on": [
