@@ -12,7 +12,8 @@
       "new WebSocket(",
       "refreshTasks("
     ],
-    "decision": "Main interface review 2026-12-16, exc-touch / list.refresh"
+    "decision": "Main interface review 2026-12-16, exc-touch / list.refresh",
+    "review": "2026-12-16: Moved the iOS Bots list .refreshable modifier into BotsBoardView; web still updates automatically over its live WebSocket with no touch pull-to-refresh."
   },
   "interface.row.swipe": {
     "on": [
