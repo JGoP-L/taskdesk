@@ -214,11 +214,11 @@
   "web/styles.css": {
     "color-raw": 132,
     "css-unset": 6,
-    "font-size-raw": 23,
+    "font-size-raw": 21,
     "radius-raw": 118,
     "selector-dup": 10,
     "selector-slow": 3,
-    "styles-rule": 2450,
+    "styles-rule": 2441,
     "z-index-raw": 27
   }
 }
