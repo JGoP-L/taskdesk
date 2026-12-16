@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { affected } from './affected-tests.mjs'
+import { modeTests } from './mode-tests.mjs'
 
 const files = {
   '/r/server/a.ts': 'export const a = 1',
@@ -11,7 +12,7 @@ const files = {
   '/r/server/b.test.ts': "import './b.ts'",
   '/r/server/c.test.ts': "import './c.ts'",
   '/r/server/cases.test.ts': "readFileSync('web/cases.json')",
-  '/r/server/spawn.test.ts': "spawn('node', ['server/c.ts'])",
+  '/r/server/spawn.test.ts': "import { spawn } from 'node:child_process'; spawn('node', ['server/c.ts'])",
 }
 const opts = { read: (f) => files[f], exists: (f) => f in files, root: '/r' }
 const tests = Object.keys(files).filter((f) => f.endsWith('.test.ts'))
@@ -34,4 +35,11 @@ test('a change nothing refers to selects nothing; a test file selects itself', (
 
 test('files every test depends on select every test', () => {
   for (const f of ['package.json', 'pnpm-lock.yaml', 'server/testenv.ts', '.github/workflows/ci.yml', 'scripts/affected-tests.mjs']) assert.equal(pick(f, 'server/c.ts'), 'ALL')
+})
+
+test('server-mode pool intersects mode-dependent tests with affected tests', () => {
+  const pool = modeTests(tests, { ...opts, modeFile: '/r/server/mode.ts' })
+  // Only spawn.test.ts uses child_process/mode in this fixture: changing web/cases.json selects 0 server-mode tests.
+  assert.deepEqual(affected(pool, ['web/cases.json'], opts), [])
+  assert.deepEqual(affected(pool, ['server/c.ts'], opts), ['/r/server/spawn.test.ts'])
 })
