@@ -29,7 +29,7 @@ import { RadioGroup, RadioGroupItem } from "./components/ui/radio-group.tsx";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "./components/ui/popover.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, menuItem } from "./components/ui/dropdown-menu.tsx";
 import { needsYou } from "./view.ts";
-import { LANES, STATUS_NAMES, whoShown, todoStyleOf, dueSections, othersShown, type TodoStyle, PRIORITY_NAMES, NO_LABEL, ORDER_FIELDS, PROPS, DEFAULT_GROUP, FIXED_KEYS, addBodyFor, byDone, cleanGroupBy, cleanHidden, cleanOrderDir, cleanOrderField, cleanWho, displayChanged, doneLast, dropFields, existingGroup, groupingsFor, groupIssues, hasDirection, nextGroupBy, orderSorter, recentEnough, uniqueOrder, DONE_WINDOWS, DEFAULT_DONE_WINDOW, doneWindowMs, doneWindowOf, type DoneWindow, type GroupBy, type Layout, type OrderDir, type OrderField, type Prop, dropInto, issueBack, issueChangeText, laneOf, boardLaneIds, peopleLaneName, matches, nextWho, quickAddHow, shownFor, mineGroupIds, type AddTarget, type LaneId, type Who } from "./issues.ts";
+import { LANES, STATUS_NAMES, whoShown, todoStyleOf, dueSections, othersShown, type TodoStyle, PRIORITY_NAMES, NO_LABEL, ORDER_FIELDS, PROPS, DEFAULT_GROUP, FIXED_KEYS, addBodyFor, byDone, cleanGroupBy, cleanHidden, cleanOrderDir, cleanOrderField, cleanWho, displayChanged, doneLast, dropFields, duplicateLabel, existingGroup, groupingsFor, groupIssues, hasDirection, nextGroupBy, orderSorter, recentEnough, uniqueOrder, DONE_WINDOWS, DEFAULT_DONE_WINDOW, doneWindowMs, doneWindowOf, type DoneWindow, type GroupBy, type Layout, type OrderDir, type OrderField, type Prop, dropInto, issueBack, issueChangeText, laneOf, boardLaneIds, peopleLaneName, matches, nextWho, quickAddHow, shownFor, mineGroupIds, type AddTarget, type LaneId, type Who } from "./issues.ts";
 import { GROUP_COLORS, REMIND_STEPS, dueLabel, hasTime, remindLabel } from "./todos.ts";
 import { NEW_TODO, TODOS_EVENT } from "./Todos.tsx";
 import { record, undoable } from "./undo.ts";
@@ -1946,7 +1946,7 @@ function TagsPanel({ data, onClose, flash }: { data: IssueList; onClose: () => v
   type Tag = IssueList["labels"][number];
   async function change(before?: Tag, after?: { name: string; color?: string }) {
     if (busy || (after && !after.name.trim())) return;
-    if (after && data.labels.some((l) => l !== before && l.name.toLowerCase() === after.name.trim().toLowerCase())) {
+    if (after && duplicateLabel(data.labels, after.name, before)) {
       flash(tr("This tag already exists."));
       return;
     }

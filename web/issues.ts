@@ -24,6 +24,12 @@ export function cleanLabel(v: unknown): string | null {
   return s || null;
 }
 
+/** Check before recording Undo: adding a name the server already knows returns the existing tag. */
+export function duplicateLabel(labels: { name: string }[], name: string, before?: { name: string }): boolean {
+  const key = cleanLabel(name)?.toLowerCase();
+  return labels.some((l) => l !== before && l.name.toLowerCase() === key);
+}
+
 /** A short key for a group's issues: initials of several words ("Side project" → SP), else the first letters
  *  ("Taskdesk" → TAS), made unique against `taken` with a digit. */
 export function groupKeyFor(name: string, taken: string[]): string {
