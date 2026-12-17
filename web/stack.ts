@@ -193,6 +193,17 @@ export type PendingPick = {
   at: number;
 };
 
+/** A checklist position only means the same thing while the card's revision is unchanged. */
+export type PickDraft = Pick<PendingPick, 'skip' | 'rev'> & { error: string | null };
+
+export function pickDraftFor(card: Pick<StackCard, 'id' | 'rev' | 'state'> | null, drafts: Map<string, PickDraft>) {
+  const draft = card && waitingCard(card) ? drafts.get(card.id) : undefined;
+  return {
+    leftOut: draft && draft.rev === card?.rev ? draft.skip ?? [] : [],
+    error: draft?.error ?? null,
+  };
+}
+
 /** Applies pending local picks onto a stack's cards so a quick next pick or stale poll never bounces back to a card
  *  whose pick is already in flight. A card the server already decided or whose `rev` moved keeps the server's state. */
 export function applyPendingPicks(cards: StackCard[], pending: Record<string, PendingPick>): StackCard[] {

@@ -32,6 +32,8 @@ import {
   graceDueAt,
   nextAfter,
   positionOf,
+  pickDraftFor,
+  type PickDraft,
   prunePendingPicks,
   resolvePickConflict,
   shownCards,
@@ -149,16 +151,29 @@ function StackDockView({ task, stack, onClose }: StackDockProps) {
   const monitorMode = allDecided && at === null;
   const decidedView = !!card && !waitingCard(card) && !monitorMode;
   const phase: DecisionPhase | null = card ? decisionPhase(card, inFlightIds) : null;
-  // A new card on screen starts clean: every item ticked, no error.
+  // A failed request can bring us back while the next card is being edited.
+  const [retries, setRetries] = useState(() => new Map<string, PickDraft>());
   const shownId = monitorMode ? null : (card?.id ?? null);
   const shownRev = card?.rev ?? 0;
   const lastShown = useRef<string | null>(null);
   const lastRev = useRef<number>(0);
-  if (lastShown.current !== shownId) {
+  if (lastShown.current !== shownId || (shownId && retries.has(shownId))) {
+    const draft = pickDraftFor(monitorMode ? null : card, retries);
+    if (shownId && retries.has(shownId)) {
+      const rest = new Map(retries);
+      rest.delete(shownId);
+      const previous = lastShown.current;
+      const interrupted = previous && previous !== shownId && !rest.has(previous) &&
+        effectiveStack.cards.some((c) => c.id === previous && waitingCard(c));
+      if (interrupted && (leftOut.length || error)) {
+        rest.set(previous, { skip: leftOut, rev: lastRev.current, error });
+      }
+      setRetries(rest);
+    }
     lastShown.current = shownId;
     lastRev.current = shownRev;
-    if (leftOut.length) setLeftOut([]);
-    if (error) setError(null);
+    setLeftOut(draft.leftOut);
+    setError(draft.error);
   } else if (lastRev.current !== shownRev) {
     lastRev.current = shownRev;
     if (leftOut.length) setLeftOut([]);
@@ -364,8 +379,7 @@ function StackDockView({ task, stack, onClose }: StackDockProps) {
       // Genuine error or agent updated card (`changed`): the typed note goes back into the reply box, nothing is lost.
       setAt(pickedCard.id);
       restoreTargetDraft(task.id, note);
-      if (pickedLeftOut.length) setLeftOut(pickedLeftOut);
-      setError((e as Error).message);
+      setRetries((prev) => new Map(prev).set(pickedCard.id, { skip: entry.skip, rev: entry.rev, error: (e as Error).message }));
     } finally {
       setCardInFlight(pickedCard.id, false);
     }
