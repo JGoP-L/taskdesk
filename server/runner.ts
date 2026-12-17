@@ -7240,7 +7240,7 @@ type RunSnap = {
   live: string[];
   idle: boolean;
   account: string | null;
-  outcome: TurnOutcome;
+  outcome: Omit<TurnOutcome, 'shellCalls'> & { shellCalls?: string[] };
   toolEvents: [string, string][];
   unread: [string, Pushed][];
   scheduled: boolean;
@@ -7265,7 +7265,7 @@ export function snapshotRun(taskId: string, run: Run): RunSnap {
     live: [...run.live],
     idle: run.idle,
     account: run.account ?? null,
-    outcome: run.outcome,
+    outcome: { ...run.outcome, shellCalls: run.outcome.shellCalls && [...run.outcome.shellCalls] },
     toolEvents: [...(run.toolEvents ?? new Map<string, string>())],
     unread: [...run.inbox.unread],
     scheduled: scheduledRuns.has(taskId),
@@ -7287,7 +7287,8 @@ export function runFromSnap(taskId: string, s: RunSnap): Run {
   const run: Run = {
     abort: new AbortController(),
     inbox: new Inbox(taskId),
-    outcome: s.outcome,
+    // Older snapshots wrote a Set as {}. Those ids are lost, but the next shell call must still work.
+    outcome: { ...s.outcome, shellCalls: Array.isArray(s.outcome.shellCalls) ? new Set(s.outcome.shellCalls) : undefined },
     mode: s.mode,
     live: new Set(s.live),
     idle: s.idle,
