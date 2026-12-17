@@ -32,6 +32,7 @@ import {
   sourceName,
   STYLE_SECTIONS,
   readable,
+  replyAfterSave,
   threadOrder,
   viewThreads,
   sourceCounts,
@@ -1301,8 +1302,9 @@ export function InboxThreadPane(props: {
   const brief = data.threads.find((t) => t.id === id);
   const [full, setFull] = useState<InboxThread | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
-  const [dirty, setDirty] = useState(false);
+  const [reply, setReply] = useState({ text: "", dirty: false });
+  const { text: draft, dirty } = reply;
+  const editReply = (text: string) => setReply({ text, dirty: true });
   const [snoozing, setSnoozing] = useState(false);
   const hiddenVer = useHiddenVersion();
   // Messages the person clicked open (folded ones), per thread.
@@ -1361,7 +1363,7 @@ export function InboxThreadPane(props: {
   const slackEmoji = useSlackEmoji(source?.channel === "slack");
 
   useEffect(() => {
-    setDirty(false);
+    setReply({ text: "", dirty: false });
     setFull(null);
     setError(null);
     setOpened(new Set());
@@ -1477,8 +1479,8 @@ export function InboxThreadPane(props: {
     };
   }, [id, brief?.updatedAt]);
   useEffect(() => {
-    if (!dirty) setDraft(full?.draft?.text ?? "");
-  }, [full?.draft?.text, full?.draft?.at, dirty]);
+    setReply((current) => current.dirty ? current : { text: full?.draft?.text ?? "", dirty: false });
+  }, [full?.id, full?.draft?.text, full?.draft?.at]);
   // After the effect above, so the text given back is the last word in this render.
   useEffect(() => {
     if (!back || back.id !== id || (full?.id !== id && !error)) return;
@@ -1489,7 +1491,7 @@ export function InboxThreadPane(props: {
     setCompose(c);
     // What the box holds now (text typed since, or a newer draft) stays under the text given back (givenBackText).
     if (c.mode === "forward") setFwdText(givenBackText(snap.fwdText ?? b.text ?? "", fwdText));
-    else (setDraft(givenBackText(snap.text ?? b.text ?? "", dirty ? draft : (full?.draft?.text ?? ""))), setDirty(true));
+    else editReply(givenBackText(snap.text ?? b.text ?? "", dirty ? draft : (full?.draft?.text ?? "")));
     setRemind(snap.remind ?? null);
     setBroadcast(!!snap.broadcast);
     window.setTimeout(() => box.current?.focus(), 0);
@@ -1552,8 +1554,7 @@ export function InboxThreadPane(props: {
     const people = [...Object.entries(slack?.people ?? {}).map(([id, p]) => ({ id, name: p.name, full: p.full })), ...slackMembers.current];
     const body = { text: isSlack ? toSlackText(text, people) : text, ...how };
     const rem = remind;
-    setDirty(false);
-    setDraft("");
+    setReply({ text: "", dirty: false });
     setCompose({ mode: "all" });
     setBroadcast(false);
     setRemind(null);
@@ -1569,8 +1570,11 @@ export function InboxThreadPane(props: {
     const old = t.draft?.text ?? null;
     undoable(tr("Edited the draft of {name}", { name: quote(t.subject || who(t)) }), () => api.inboxEditThread(t.id, { draft: draft.trim() ? draft : null }), () =>
       api.inboxEditThread(t.id, { draft: old }),
-    ).then(() => setDirty(false), (e: Error) => flash(e.message));
-  }, [t, dirty, draft, flash, tr]);
+    ).then(
+      (saved) => setReply((current) => replyAfterSave(current, reply, saved.draft?.text ?? "")),
+      (e: Error) => flash(e.message),
+    );
+  }, [t, reply, dirty, draft, flash, tr]);
   const done = useCallback(() => {
     if (!t) return;
     hideThread(t);
@@ -2170,7 +2174,7 @@ export function InboxThreadPane(props: {
             value={draft}
             disabled={sending}
             placeholder={t.draft ? "" : t.researching ? tr("Or write it yourself…") : tr("Write a reply yourself, or let the agent draft it…")}
-            onChange={(e) => (setDraft(e.target.value), setDirty(true))}
+            onChange={(e) => editReply(e.target.value)}
             onBlur={saveDraft}
             rows={Math.min(18, Math.max(3, draft.split("\n").length + 1))}
           />
@@ -2179,7 +2183,7 @@ export function InboxThreadPane(props: {
             <SlackCompose
               box={box}
               text={draft}
-              setText={(v) => (setDraft(v), setDirty(true))}
+              setText={editReply}
               threadId={t.id}
               view={slack}
               emoji={slackEmoji}
@@ -2221,7 +2225,7 @@ export function InboxThreadPane(props: {
             <SnippetBox
               box={box}
               text={fwd ? fwdText : draft}
-              setText={fwd ? setFwdText : (v) => (setDraft(v), setDirty(true))}
+              setText={fwd ? setFwdText : editReply}
               to={isMail ? cTo : answered && !answered.fromMe ? answered.from : ""}
               onApply={isMail ? (a) => (a.to || a.cc) && editRcpt({ to: addRecipients(cTo, a.to), cc: addRecipients(cCc, a.cc) }) : undefined}
             />
@@ -2230,7 +2234,7 @@ export function InboxThreadPane(props: {
                 className="ib-discard"
                 title={tr("Discard the draft")} label={tr("Discard the draft")}
                 onClick={() => {
-                  setDirty(false);
+                  setReply({ text: t.draft?.text ?? "", dirty: false });
                   const old = t.draft?.text ?? null;
                   // Said at once; the draft leaves with the server's update, and a refusal shows instead.
                   flash(tr("Draft discarded"), { undo: true });

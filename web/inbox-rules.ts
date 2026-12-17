@@ -29,6 +29,12 @@ export type InboxMessage = {
   files?: string[];
 };
 
+/** Each edit is a fresh object, including when someone types the same text again. */
+export type ReplyEdit = { text: string; dirty: boolean };
+export function replyAfterSave(current: ReplyEdit, submitted: ReplyEdit, saved: string): ReplyEdit {
+  return current === submitted ? { text: saved, dirty: false } : current;
+}
+
 export type InboxDraft = {
   text: string;
   at: number;
