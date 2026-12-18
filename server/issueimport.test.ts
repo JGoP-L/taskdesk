@@ -97,6 +97,38 @@ test('Linear again: an issue deleted or archived there is asked with the archive
   mock.restoreAll();
 });
 
+test('a Linear refresh only closes issues from the teams picked for this run', async (t) => {
+  const teamIssue = (key: string) => ({ ...node(1), id: `team-${key}`, identifier: `${key}-1`, team: { key, name: key } });
+  const rows = [teamIssue('ENG'), teamIssue('MKT')];
+  const { fromLinear } = await import('./issueimport.ts');
+  issues.importIssues(null, rows.map((r) => fromLinear(r, () => null)));
+  let selected = true;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: { body: string }) => {
+    const { query, variables } = JSON.parse(init.body);
+    if (variables.ids) {
+      if (selected) {
+        assert.deepEqual(variables.teams, ['ENG']);
+        assert.match(query, /team: \{ key: \{ in: \$teams/);
+      } else {
+        assert.equal(variables.teams, undefined);
+        assert.doesNotMatch(query, /\$teams/);
+      }
+      // Return every requested id to check that an extra result cannot change the other team.
+      const nodes = rows.filter((r) => variables.ids.includes(r.id))
+        .map((r) => ({ ...r, state: { type: 'completed', name: 'Done' } }));
+      return Response.json({ data: { issues: { nodes } } });
+    }
+    return Response.json({ data: { issues: { nodes: [], pageInfo: { hasNextPage: false } } } });
+  });
+  const result = await importLinear(null, 'k', ['ENG']);
+  assert.equal(result.updated, 1);
+  assert.equal(issues.findIssue(null, 'ENG-1')!.status, 'done');
+  assert.equal(issues.findIssue(null, 'MKT-1')!.status, 'backlog');
+  selected = false;
+  await importLinear(null, 'k');
+  assert.equal(issues.findIssue(null, 'MKT-1')!.status, 'done');
+});
+
 test('a run again follows only what changed there (followsOutside)', () => {
   assert.equal(issues.followsOutside('todo', 'done', 'todo'), true);
   assert.equal(issues.followsOutside('todo', 'todo', 'progress'), false, 'unchanged there: ours stays');

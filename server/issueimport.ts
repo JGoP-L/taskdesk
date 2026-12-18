@@ -96,10 +96,12 @@ export function fromLinear(n: LinearNode, personOf: (email: string) => string | 
 
 const FIELDS = 'id identifier title description priority dueDate url createdAt state { name type } team { key name } labels { nodes { name color parent { name } } } assignee { email name } trashed';
 const QUERY = `query($after: String, $teams: [String!]) { issues(first: 100, after: $after, filter: { state: { type: { nin: ["completed", "canceled"] } }, team: { key: { in: $teams } } }) { nodes { ${FIELDS} } pageInfo { hasNextPage endCursor } } }`;
-const QUERY_ALL = QUERY.replace(', $teams: [String!]', '').replace(', team: { key: { in: $teams } }', '');
+const allTeams = (query: string) => query.replace(', $teams: [String!]', '').replace(', team: { key: { in: $teams } }', '');
+const QUERY_ALL = allTeams(QUERY);
 // With the archived ones: Linear archives a done issue after a while and a deleted one at once (its trash), and lists
 // neither without includeArchived, so they would stay open here for good.
-const QUERY_IDS = `query($ids: [ID!]) { issues(first: 100, includeArchived: true, filter: { id: { in: $ids } }) { nodes { ${FIELDS} } } }`;
+const QUERY_IDS = `query($ids: [ID!], $teams: [String!]) { issues(first: 100, includeArchived: true, filter: { id: { in: $ids }, team: { key: { in: $teams } } }) { nodes { ${FIELDS} } } }`;
+const QUERY_IDS_ALL = allTeams(QUERY_IDS);
 
 /** The Linear key this person imports with: their own (LINEAR_API_KEY in their Keys), else the server's. */
 export function linearKeyFor(person: string | null): { key: string; own: boolean } | null {
@@ -141,25 +143,26 @@ function personByEmail(): (email: string) => string | null {
 
 export async function importLinear(person: string | null, key: string, teams?: string[]): Promise<ImportResult> {
   const nodes: LinearNode[] = [];
+  const selection = teams?.length ? { teams } : undefined;
   let after: string | null = null;
   // To the last page, however many: a run that stopped early would stop at the same issue every time.
   const read = new Set<string | null>();
   for (;;) {
     read.add(after);
     type Page = { issues: { nodes: LinearNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } } };
-    const d: Page = await linear<Page>(key, teams?.length ? QUERY : QUERY_ALL, { after, ...(teams?.length ? { teams } : {}) });
+    const d: Page = await linear<Page>(key, selection ? QUERY : QUERY_ALL, { after, ...selection });
     nodes.push(...d.issues.nodes);
     if (!d.issues.pageInfo.hasNextPage) break;
     after = d.issues.pageInfo.endCursor;
     // More to come, but from no new place: never ask for the same page forever.
     if (read.has(after)) throw new Error('Linear stopped sending the list of issues partway. Nothing was imported; try again.');
   }
-  // Imported before and still open here, but not in the open list now: closed (or moved) there. Ask for their state.
+  // The missing ids also include every team left unchecked. Keep the team filter when asking about closed issues.
   const open = new Set(nodes.map((n) => n.id));
   const gone = openImported(person, 'linear').map((e) => e.linear!).filter((id) => !open.has(id));
   for (let i = 0; i < gone.length && i < 1000; i += 100) {
-    const d = await linear<{ issues: { nodes: LinearNode[] } }>(key, QUERY_IDS, { ids: gone.slice(i, i + 100) });
-    nodes.push(...d.issues.nodes);
+    const d = await linear<{ issues: { nodes: LinearNode[] } }>(key, selection ? QUERY_IDS : QUERY_IDS_ALL, { ids: gone.slice(i, i + 100), ...selection });
+    nodes.push(...d.issues.nodes.filter((n) => !selection || selection.teams.includes(n.team.key)));
   }
   const personOf = personByEmail();
   return importIssues(person, nodes.map((n) => fromLinear(n, personOf)));
