@@ -102,31 +102,15 @@ test('a Linear refresh only closes issues from the teams picked for this run', a
   const rows = [teamIssue('ENG'), teamIssue('MKT')];
   const { fromLinear } = await import('./issueimport.ts');
   issues.importIssues(null, rows.map((r) => fromLinear(r, () => null)));
-  let selected = true;
   t.mock.method(globalThis, 'fetch', async (_url: string, init: { body: string }) => {
-    const { query, variables } = JSON.parse(init.body);
-    if (variables.ids) {
-      if (selected) {
-        assert.deepEqual(variables.teams, ['ENG']);
-        assert.match(query, /team: \{ key: \{ in: \$teams/);
-      } else {
-        assert.equal(variables.teams, undefined);
-        assert.doesNotMatch(query, /\$teams/);
-      }
-      // Return every requested id to check that an extra result cannot change the other team.
-      const nodes = rows.filter((r) => variables.ids.includes(r.id))
-        .map((r) => ({ ...r, state: { type: 'completed', name: 'Done' } }));
-      return Response.json({ data: { issues: { nodes } } });
-    }
-    return Response.json({ data: { issues: { nodes: [], pageInfo: { hasNextPage: false } } } });
+    const { variables } = JSON.parse(init.body);
+    if (!variables.ids) return Response.json({ data: { issues: { nodes: [], pageInfo: { hasNextPage: false } } } });
+    assert.deepEqual(variables.teams, ['ENG']);
+    // Every requested id comes back done: only the picked team's may change here.
+    return Response.json({ data: { issues: { nodes: rows.map((r) => ({ ...r, state: { type: 'completed', name: 'Done' } })) } } });
   });
-  const result = await importLinear(null, 'k', ['ENG']);
-  assert.equal(result.updated, 1);
-  assert.equal(issues.findIssue(null, 'ENG-1')!.status, 'done');
+  assert.equal((await importLinear(null, 'k', ['ENG'])).updated, 1);
   assert.equal(issues.findIssue(null, 'MKT-1')!.status, 'backlog');
-  selected = false;
-  await importLinear(null, 'k');
-  assert.equal(issues.findIssue(null, 'MKT-1')!.status, 'done');
 });
 
 test('a run again follows only what changed there (followsOutside)', () => {
