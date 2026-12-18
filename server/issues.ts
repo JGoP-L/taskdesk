@@ -1017,7 +1017,7 @@ export type ImportedIssue = {
   labels: string[];
   /** The labels' colors there, by name. */
   labelColors?: Record<string, string>;
-  group: { name: string; key: string };
+  group: { name: string; key: string; generatedKey?: boolean };
   assignee: string | null;
   due?: string;
   at: number;
@@ -1074,7 +1074,7 @@ export function importIssues(person: string | null, list: ImportedIssue[]): { ad
       skipped++;
       continue;
     }
-    const g = ensureGroupWithKey(f, me, x.group.name, x.group.key);
+    const g = ensureGroupWithKey(f, me, x.group);
     groups.add(g.name);
     const num = x.num ?? Number(x.key.split('-').pop());
     // Its own number when the group has that key and the number is free; else the group's next one.
@@ -1117,8 +1117,9 @@ export function importedCount(person: string | null, source: 'linear' | 'github'
 }
 
 /** The person's group of this name, shared (the team's), with this key when it is free. */
-function ensureGroupWithKey(f: File, me: string, name: string, key: string): Group {
-  const same = f.groups.find((g) => seesGroup(me, g) && (g.name.toLowerCase() === name.toLowerCase() || g.key === key));
+function ensureGroupWithKey(f: File, me: string, { name, key, generatedKey }: ImportedIssue['group']): Group {
+  // A short key guessed from the name can be taken by an unrelated project.
+  const same = f.groups.find((g) => seesGroup(me, g) && (g.name.toLowerCase() === name.toLowerCase() || (!generatedKey && g.key === key)));
   if (same) {
     if (!same.shared && same.owner === me) same.shared = true;
     if (same.key !== key && !f.groups.some((g) => g.key === key) && !f.issues.some((i) => i.group === same.id)) same.key = key;

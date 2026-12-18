@@ -121,6 +121,28 @@ test('GitHub issues: status, priority from labels, colors, the number kept, peop
   assert.equal(keyFrom('42'), 'IMP');
 });
 
+test('GitHub repositories with the same first letters keep separate groups on later imports too', () => {
+  const row = (repo: string, number: number) => fromGithub(repo, {
+    number, title: repo, state: 'open', labels: [], assignees: [],
+    url: `https://github.com/${repo}/issues/${number}`, created: '2026-03-01T00:00:00Z',
+  }, () => null);
+  const server = row('acme/api-server', 1);
+  const client = row('acme/api-client', 1);
+  assert.deepEqual(issues.importIssues(null, [server, client]).groups, ['api-server', 'api-client']);
+  const again = issues.importIssues(null, [client, row('acme/api-client', 2)]);
+  assert.deepEqual([again.added, again.skipped, again.groups], [1, 1, ['api-client']]);
+  const { issues: items, groups } = issues.listIssues(null);
+  const api = items.filter((i) => i.ext?.github?.startsWith('acme/api-'));
+  assert.deepEqual(api.map((i) => groups.find((g) => g.id === i.group)?.name), ['api-server', 'api-client', 'api-client']);
+  assert.equal(new Set(api.map((i) => i.key)).size, 3);
+});
+
+test('CSV projects that both fall back to IMP get their own groups', () => {
+  const csv = 'Title,Project\nLogo,设计部\nInvoice,财务部\nBudget,财务部\n';
+  assert.deepEqual(importCsv(null, csv, 'work.csv').groups, ['设计部', '财务部']);
+  assert.equal(importCsv(null, csv, 'work.csv').skipped, 3);
+});
+
 test('CSV: separators, quotes, the columns of Jira, Asana and Trello, dates and words', () => {
   assert.deepEqual(parseCsv('a;b\n"x;1";"say ""hi"""\n'), [['a', 'b'], ['x;1', 'say "hi"']]);
   // A comma inside a quoted header name is no separator: the ;-file and the tab file are read by theirs.
