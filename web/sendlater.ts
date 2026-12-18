@@ -227,7 +227,10 @@ export function attemptKey(scope: string, what = ""): string {
   attempts.set(scope, { key, what });
   return key;
 }
-export const endAttempt = (scope: string): void => void attempts.delete(scope);
+// A later send in the same compose may already own the retry key when this answer arrives.
+export function endAttempt(scope: string, key?: string): void {
+  if (key === undefined || attempts.get(scope)?.key === key) attempts.delete(scope);
+}
 
 /** The reply box when a send's text comes back (Undo, Edit of a send later, a failure): what is in the box now (a newer
  *  draft, or text typed since) stays under it, so neither is lost. The service keeps a newer draft too (inboxsend.ts). */

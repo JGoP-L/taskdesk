@@ -132,6 +132,17 @@ test("send keys: one per attempt, kept after a lost answer, new after an answer 
   assert.equal(isNetworkError(new Error("HTTP 400")), false);
 });
 
+test("a late answer for one mail leaves the next mail's retry key alone", async () => {
+  const { attemptKey, endAttempt } = await import("./sendlater.ts");
+  const first = attemptKey("compose", "First mail");
+  const second = attemptKey("compose", "Second mail");
+  endAttempt("compose", first);
+  assert.equal(attemptKey("compose", "Second mail"), second);
+  endAttempt("compose", second);
+  assert.notEqual(attemptKey("compose", "Second mail"), second);
+  endAttempt("compose");
+});
+
 test("givenBackText: a send's text back in the reply box keeps what is there now", () => {
   assert.equal(givenBackText("First reply", ""), "First reply", "an empty box takes it as it was");
   assert.equal(givenBackText("First reply", "  \n"), "First reply");

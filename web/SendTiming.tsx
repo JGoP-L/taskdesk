@@ -164,11 +164,11 @@ export async function sendTimed(o: { kind: "reply" | "compose"; thread?: string;
     dismiss(key);
     if (!wasCancelled) giveBackEntry(entry);
     if (isNetworkError(e)) throw Object.assign(new Error(t("No answer from Dreamshift. Send again: it will not go out twice.")), { network: true });
-    if (o.scope) endAttempt(o.scope);
+    if (o.scope) endAttempt(o.scope, key);
     throw e;
   }
   inflight.delete(key);
-  if (o.scope) endAttempt(o.scope);
+  if (o.scope) endAttempt(o.scope, key);
   const it = r.item;
   snaps.set(it.id, { ...entry, item: it, body: it.body, thread: it.thread ?? entry.thread, source: it.source });
   if (cancelledEarly.has(key)) {
