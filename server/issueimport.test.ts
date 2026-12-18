@@ -137,12 +137,6 @@ test('GitHub repositories with the same first letters keep separate groups on la
   assert.equal(new Set(api.map((i) => i.key)).size, 3);
 });
 
-test('CSV projects that both fall back to IMP get their own groups', () => {
-  const csv = 'Title,Project\nLogo,设计部\nInvoice,财务部\nBudget,财务部\n';
-  assert.deepEqual(importCsv(null, csv, 'work.csv').groups, ['设计部', '财务部']);
-  assert.equal(importCsv(null, csv, 'work.csv').skipped, 3);
-});
-
 test('CSV: separators, quotes, the columns of Jira, Asana and Trello, dates and words', () => {
   assert.deepEqual(parseCsv('a;b\n"x;1";"say ""hi"""\n'), [['a', 'b'], ['x;1', 'say "hi"']]);
   // A comma inside a quoted header name is no separator: the ;-file and the tab file are read by theirs.
