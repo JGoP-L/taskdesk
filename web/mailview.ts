@@ -145,8 +145,9 @@ export function linkify(text: string): Seg[] {
   const out: Seg[] = [];
   const plain = (t: string) => {
     if (!t) return;
-    // An apostrophe belongs to an address between its letters (sean.o'brien@x, d'angelo@x), not around it ('a@x').
-    const re = new RegExp(`(${WEB_URL})|([\\w.+-]+(?:'[\\w.+-]+)*@[\\w-]+(?:\\.[\\w-]+)+)`, "gi");
+    // Treat "=" as part of a plus tag (support+case=123), but not a field label (user=jane@example.com).
+    const address = String.raw`(?:[\w.-]+\+[\w.+-]+=)?[\w.+-]+(?:['/][\w.+-]+)*@[\w-]+(?:\.[\w-]+)+`;
+    const re = new RegExp(`(${WEB_URL})|(${address})`, "gi");
     let last = 0;
     for (const m of t.matchAll(re)) {
       const i = m.index ?? 0;

@@ -99,6 +99,20 @@ test("linkify: an apostrophe inside an address stays in it, one around it does n
   assert.equal(linkify("Write to sean.o'brien@example.com please").map((x) => x.text).join(""), "Write to sean.o'brien@example.com please");
 });
 
+test("linkify: keep equals signs and slashes inside mail addresses", () => {
+  const text = "Contact support+case=123@example.com or sales/uk@example.org.";
+  const parts = linkify(text);
+  assert.deepEqual(parts.filter((p) => p.href).map((p) => p.href), ["mailto:support+case=123@example.com", "mailto:sales/uk@example.org"]);
+  assert.equal(parts.map((p) => p.text).join(""), text);
+  assert.equal(linkify("https://example.com/?email=sales/uk@example.org")[0].href, "https://example.com/?email=sales/uk@example.org");
+});
+
+test("linkify: leave assignment labels outside the email link", () => {
+  for (const [label, address] of [["user", "jane@example.com"], ["email", "jane@example.com"], ["contact", "support+case=123@example.com"]]) {
+    assert.deepEqual(linkify(`${label}=${address}`), [{ text: `${label}=` }, { text: address, href: `mailto:${address}` }]);
+  }
+});
+
 test("replyRecipients: Reply goes to the sender, Reply all adds the others, never me", () => {
   const r = replyRecipients("Jane <jane@example.com>", "me@example.com, Max <max@example.com>", "team@example.com", ["me@example.com"], true);
   assert.deepEqual(r, { to: "Jane <jane@example.com>", cc: "Max <max@example.com>, team@example.com" });
