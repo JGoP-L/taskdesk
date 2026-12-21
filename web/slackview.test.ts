@@ -192,3 +192,11 @@ test("parseMrkdwn: multiline >>> quote after mid-line >>>", () => {
     { k: "quote", kids: [{ k: "p", kids: [{ k: "text", text: "starts at line zero\nstill quoted" }] }] },
   ]);
 });
+
+test("compose: hyphenated names do not start a Slack broadcast", async () => {
+  const { toSlackText } = await import("./slackview.ts");
+  const text = "npm install @channel-tools/sdk @here-maps/core @everyone-2";
+  assert.equal(toSlackText(text, []), text);
+  assert.equal(toSlackText("@here, @channel! @everyone", []), "<!here>, <!channel>! <!everyone>");
+  assert.equal(toSlackText("@here-maps", [{ id: "U2", name: "here-maps" }]), "<@U2>");
+});
