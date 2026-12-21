@@ -81,6 +81,16 @@ test('stripQuoted: lines with labels that the person typed are not Outlook\'s he
   assert.equal(s.stripQuoted('Un\n________________\nDeux'), 'Un\n________________\nDeux')
 })
 
+test('isAutoAddress: a word in the domain alone does not make a sender automatic', () => {
+  for (const addr of ['jane@city-alert.example', 'jane@team.notifications.example']) {
+    assert.equal(s.isAutoAddress(addr), false)
+    assert.equal(s.gmailThread({ id: 't1', messages: [msg('m1', addr, 'Can you review?')] }, 'me@example.com').auto, false)
+  }
+  for (const addr of ['alerts@example.com', 'team+notifications@example.com', 'jane@reply.github.com', 'jane@users.noreply.github.com']) {
+    assert.equal(s.isAutoAddress(addr), true)
+  }
+})
+
 test('isAutoAddress: the no_reply underscore form is automatic (#2307)', () => {
   assert.equal(s.isAutoAddress('no_reply@example.com'), true)
 })
