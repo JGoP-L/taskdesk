@@ -227,3 +227,10 @@ test("toSlackText: a package scope starting with here, channel or everyone stays
   assert.equal(toSlackText("thanks @here.", []), "thanks <!here>.");
   assert.equal(toSlackText("@everyone, deploy at 5", []), "<!everyone>, deploy at 5");
 });
+test("toSlackText keeps mentions literal in inline and fenced code", async () => {
+  const { toSlackText } = await import("./slackview.ts");
+  const people = [{ name: "alex", id: "U123" }];
+  assert.equal(toSlackText("@alex run `npm install @alex/tool` then @here", people), "<@U123> run `npm install @alex/tool` then <!here>");
+  assert.equal(toSlackText("```\n@channel & @alex\n```\n@alex", people), "```\n@channel &amp; @alex\n```\n<@U123>");
+  assert.equal(toSlackText("```\n@here", people), "```\n@here");
+});
