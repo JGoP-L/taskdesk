@@ -264,6 +264,12 @@ test('CSV: separators, quotes, the columns of Jira, Asana and Trello, dates and 
   assert.deepEqual([clickup.items[0].due, new Date(clickup.items[0].at).toISOString().slice(0, 10)], ['2026-12-16', '2026-11-21']);
 });
 
+test('CSV priority: a negated urgency label leaves the explicit priority intact', () => {
+  const rows = parseCsv('Title,Priority\nA,Not urgent\nB,Non-critical\nC,P3 - Not urgent\nD,Non-blocker\nE,Critical\nF,Low - nonurgent');
+  const { items } = fromCsv(rows, 'tasks.csv', () => null);
+  assert.deepEqual(items.map((item) => item.priority), [0, 0, 4, 0, 1, 4]);
+});
+
 test('CSV import: a space before quoted notes keeps commas out of the status column', () => {
   const csv = 'Title,Notes,Status,Due Date\nShip, "Build, Done, QA pending",Open,2026-12-25\n';
   const preview = previewCsv(csv, 'Build.csv');
