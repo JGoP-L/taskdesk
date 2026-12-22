@@ -83,6 +83,13 @@ test('joinLink: Chinese punctuation and the text after it stay outside the meeti
   assert.equal(joinLink({ urls: [`${meet}（备用）`] })?.url, meet);
 });
 
+test('joinLink: curly quotes and brackets stay out of the meeting passcode', () => {
+  const zoom = 'https://us02web.zoom.us/j/123456789?pwd=AbC%2B9';
+  assert.equal(joinLink({ location: `“${zoom}”` })?.url, zoom);
+  assert.equal(joinLink({ urls: [`${zoom}’`] })?.url, zoom);
+  assert.equal(joinLink({ urls: [`【${zoom}】请准时加入`] })?.url, zoom);
+});
+
 test('joinLink: accept mixed-case HTTPS in locations and descriptions without changing the URL', () => {
   const url = 'HTTPS://us02web.zoom.us/j/123456789?pwd=AbC';
   assert.deepEqual(joinLink({ location: `Room 2: ${url}.` }), { url, kind: 'zoom' });
