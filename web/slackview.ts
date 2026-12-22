@@ -246,7 +246,10 @@ export function toSlackText(text: string, people: Member[]): string {
   // The lookbehind reads the text itself, so "@Ana and @Bo" finds both.
   // Mentions in code and bare URLs are literal. Still escape &, < and > below.
   const literal = (s: string) => s.replace(/@/g, preserve);
-  out = out.split("```").map((part, i) => i % 2 ? literal(part) : part.replace(/`[^`\n]+`/g, literal)).join("```");
+  const parts = out.split("```");
+  // An unclosed fence stays text, as in parseMrkdwn.
+  if (parts.length % 2 === 0) parts.push(parts.splice(-2, 2).join("```"));
+  out = parts.map((part, i) => i % 2 ? literal(part) : part.replace(/`[^`\n]+`/g, literal)).join("```");
   out = out.replace(/https?:\/\/[^\s<>]+/gi, literal);
   out = out.replace(/(?<![\p{L}\p{N}_@.])@([\p{L}\p{N}_-][^\n@]{0,80})/gu, (all, rest: string) => {
     const low = rest.toLowerCase();

@@ -232,5 +232,6 @@ test("toSlackText keeps mentions literal in inline and fenced code", async () =>
   const people = [{ name: "alex", id: "U123" }];
   assert.equal(toSlackText("@alex run `npm install @alex/tool` then @here", people), "<@U123> run `npm install @alex/tool` then <!here>");
   assert.equal(toSlackText("```\n@channel & @alex\n```\n@alex", people), "```\n@channel &amp; @alex\n```\n<@U123>");
-  assert.equal(toSlackText("```\n@here", people), "```\n@here");
+  assert.equal(toSlackText("```\n@here", people), "```\n<!here>");
+  assert.equal(toSlackText("use ``` for code, @alex", people), "use ``` for code, <@U123>");
 });
