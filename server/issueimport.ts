@@ -398,7 +398,11 @@ export function csvColumns(header: string[]): Partial<Record<CsvField, number[]>
 
 /** Status words of the common tools → ours. */
 export function csvStatus(s: string): IssueStatus {
-  const v = s.trim().toLowerCase();
+  // A progress label like "50% Complete" is still open. Keep any surrounding status words.
+  const v = s.trim().toLowerCase().replace(/\b(\d+(?:[.,]\d+)?)\s*%\s*completed?\b/g, (label, amount: string) => {
+    const percent = Number(amount.replace(',', '.'));
+    return percent >= 100 ? label : percent === 0 ? 'todo' : 'progress';
+  });
   if (!v) return 'todo';
   if (/cancel|won'?t|wont|declined|rejected|duplicate|obsolete|not planned/.test(v)) return 'canceled';
   if (/\b(done|closed|complete|completed|resolved|finished|shipped|released|erledigt)\b/.test(v)) return 'done';

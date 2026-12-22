@@ -217,6 +217,12 @@ test('CSV import: an Excel sep= line selects the separator before the header', (
   assert.deepEqual(parseCsv('Title\nsep=;\n'), [['Title'], ['sep=;']]);
 });
 
+test('CSV import keeps partially complete tasks open', () => {
+  const csv = 'Title,Status\nPlan,0% Complete\nShip,In Progress (50% Complete)\nPublish,100% Complete';
+  const preview = previewCsv(csv, 'progress.csv');
+  assert.deepEqual(preview.sample.map((i) => [i.text, i.status]), [['Plan', 'backlog'], ['Ship', 'progress']]);
+});
+
 test('CSV: separators, quotes, the columns of Jira, Asana and Trello, dates and words', () => {
   assert.deepEqual(parseCsv('a;b\n"x;1";"say ""hi"""\n'), [['a', 'b'], ['x;1', 'say "hi"']]);
   // A comma inside a quoted header name is no separator: the ;-file and the tab file are read by theirs.
