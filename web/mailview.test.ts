@@ -161,3 +161,13 @@ test("plain-text mail folds the standard signature separator with CRLF line endi
     rest: "-- \nExample Team",
   });
 });
+
+test("trimText keeps a Chinese follow-up after thanks but still folds a signature", () => {
+  const start = "Updated the quote.\nThanks!";
+  for (const line of ["请在今天下午三点前确认报价，可以吗？", "明天见。"]) {
+    const body = start + "\n" + line;
+    assert.deepEqual(trimText(body), { body, rest: "" });
+  }
+  assert.equal(trimText(start + "\n王小明\n销售部").rest, "王小明\n销售部");
+  assert.equal(trimText(start + "\n> 明天见。").rest, "> 明天见。");
+});

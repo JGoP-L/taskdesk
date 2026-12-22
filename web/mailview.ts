@@ -101,6 +101,8 @@ export const isSignoff = (line: string) => {
 export const isProse = (line: string) => {
   const l = line.trim();
   if (l.startsWith(">")) return false;
+  // Chinese sentences don't have the lowercase, space-separated words counted below.
+  if (/\p{Script=Han}/u.test(l) && /[。！？!?]$/.test(l)) return true;
   const lower = l.split(/\s+/).filter((w) => /^\p{Ll}[\p{Ll}'’-]+[,.;:!?]*$/u.test(w)).length;
   return lower >= 3 || (lower > 0 && /[.?!]$/.test(l));
 };
