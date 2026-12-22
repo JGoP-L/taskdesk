@@ -1474,7 +1474,8 @@ export async function readAgenda(a, { fetcher = fetch, dir = CONFIG_DIR } = {}) 
       location: typeof e.location === 'string' ? cutText(e.location, 500) : undefined,
       hangoutLink: typeof e.hangoutLink === 'string' ? e.hangoutLink : undefined,
       video: (e.conferenceData?.entryPoints ?? []).filter(p => p?.entryPointType === 'video' && typeof p.uri === 'string').map(p => p.uri).slice(0, 3),
-      urls: urlsOf(e.description),
+      // An HTML non-breaking space ends a visible link just like a literal space.
+      urls: urlsOf(String(e.description ?? '').replace(/&(?:nbsp|#0*160|#x0*a0);/gi, ' ')),
       htmlLink: typeof e.htmlLink === 'string' ? e.htmlLink : undefined,
       self: (e.attendees ?? []).find(x => x?.self)?.responseStatus,
     }))
