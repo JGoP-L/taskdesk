@@ -132,6 +132,8 @@ test("compose: mention query, match, insert, Slack's form, wrap", async () => {
   assert.deepEqual(matchMembers(ms, "an").map((m) => m.id), ["U1"]);
   assert.deepEqual(matchMembers(ms, "ch").map((m) => m.id), ["U2"]);
   assert.deepEqual(matchMembers(ms, "").map((m) => m.id), ["U1", "U2", "U3"]);
+  const accents = [{ id: "U4", name: "José Núñez" }, { id: "U5", name: "Lukas", full: "Łukasz Groß" }];
+  for (const [q, id] of [["jose", "U4"], ["nun", "U4"], ["JOSÉ", "U4"], ["lukasz", "U5"], ["gross", "U5"]]) assert.deepEqual(matchMembers(accents, q).map((m) => m.id), [id], q);
   assert.deepEqual(insertMention("hi @an thanks", 3, 6, "Ana"), { text: "hi @Ana thanks", caret: 8 });
   assert.equal(toSlackText("@Ana Diaz and @Bo Chen: 1 < 2 & @here, not ana@example.com or @Anabel", ms), "<@U1> and <@U2>: 1 &lt; 2 &amp; <!here>, not ana@example.com or @Anabel");
   assert.equal(toSlackText("> quoted\nsee <https://x.example> and <@U9>", ms), "> quoted\nsee <https://x.example> and <@U9>");
@@ -148,6 +150,14 @@ test("compose: keep @ in pasted URLs while converting nearby Slack mentions", as
   assert.equal(toSlackText("https://example.com/@channel/42 @here", people), "https://example.com/@channel/42 <!here>");
   assert.equal(toSlackText("HTTP://example.com/?tag=@Alex&team=@here", people), "HTTP://example.com/?tag=@Alex&amp;team=@here");
   assert.equal(toSlackText("<https://example.com/@Alex|profile> @Alex", people), "<https://example.com/@Alex|profile> <@U3>");
+});
+
+test("compose: spaces in a Slack link label do not turn its text into mentions", async () => {
+  const { toSlackText } = await import("./slackview.ts");
+  const people = [{ id: "U3", name: "Alex" }];
+  const link = "<https://example.com/docs|Guide for @channel and @Alex>";
+  assert.equal(toSlackText(`${link} @Alex & @here`, people), `${link} <@U3> &amp; <!here>`);
+  assert.equal(toSlackText("<https://example.com/a b>", people), "&lt;https://example.com/a b&gt;");
 });
 
 test("inline: link labels and text entities unescape once without re-parsing angle brackets", () => {
@@ -193,10 +203,29 @@ test("parseMrkdwn: multiline >>> quote after mid-line >>>", () => {
   ]);
 });
 
-test("compose: hyphenated names do not start a Slack broadcast", async () => {
+test("a picked Slack name starting with _ or - still mentions the member on send", async () => {
+  const { mentionQuery, matchMembers, insertMention, toSlackText } = await import("./slackview.ts");
+  for (const name of ["_alex", "-alex"]) {
+    const people = [{ name, id: "U123" }];
+    const typed = "@" + name.slice(0, 2);
+    const query = mentionQuery(typed, typed.length);
+    assert.ok(query);
+    const [member] = matchMembers(people, query.q);
+    const picked = insertMention(typed, query.start, typed.length, member.name);
+    assert.equal(toSlackText(picked.text, people), "<@U123> ");
+    assert.equal(toSlackText("@" + name + "a", people), "@" + name + "a");
+  }
+});
+test("toSlackText: a package scope starting with here, channel or everyone stays as typed (#6233)", async () => {
   const { toSlackText } = await import("./slackview.ts");
-  const text = "npm install @channel-tools/sdk @here-maps/core @everyone-2";
-  assert.equal(toSlackText(text, []), text);
-  assert.equal(toSlackText("@here, @channel! @everyone", []), "<!here>, <!channel>! <!everyone>");
+  assert.equal(toSlackText("npm install @channel-tools/sdk", []), "npm install @channel-tools/sdk");
+  assert.equal(toSlackText("npm install @here-maps/core", []), "npm install @here-maps/core");
+  assert.equal(toSlackText("@everyone/pkg", []), "@everyone/pkg");
+  assert.equal(toSlackText("see @here.io/docs", []), "see @here.io/docs");
+  assert.equal(toSlackText("@everyone-2", []), "@everyone-2");
   assert.equal(toSlackText("@here-maps", [{ id: "U2", name: "here-maps" }]), "<@U2>");
+  // real broadcasts still work
+  assert.equal(toSlackText("@channel - heads up", []), "<!channel> - heads up");
+  assert.equal(toSlackText("thanks @here.", []), "thanks <!here>.");
+  assert.equal(toSlackText("@everyone, deploy at 5", []), "<!everyone>, deploy at 5");
 });

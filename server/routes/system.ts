@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { GIT_STATUS_CAP, runCapped } from '../capout.ts';
+import { clip } from '../../web/imagerefs.ts';
 import os from 'node:os';
 import path from 'node:path';
 import { meshConfig } from '../mesh.ts';
@@ -286,7 +287,7 @@ export function register(router: Router) {
     if (parts[1] === 'dictate' && parts[2] === 'cleanup' && method === 'POST') {
       const body = await readBody(req);
       const prefs = speechPrefs(ctx.person);
-      let text = String(body.text ?? '').slice(0, 20000);
+      let text = clip(String(body.text ?? ''), 20000);
       // `finish`: text made on the person's device (Apple Speech on their Mac or phone): it gets the fixes every engine
       // here gets first (their dictionary, filler words, spoken marks), then the clean-up and snippets.
       if (body.finish === true) text = finishText(text, prefs, /^[a-z]{2,3}$/.test(String(body.language)) ? String(body.language) : 'auto');
@@ -475,7 +476,11 @@ export function register(router: Router) {
       const since = Date.parse(url.searchParams.get('since') ?? '') || Date.now() - 864e5;
       const until = Date.parse(url.searchParams.get('until') ?? '') || Date.now();
       const rows = readRoutes(since, until, ctx.person);
-      const outcomes = routeOutcomes(rows, (id) => (getTask(id) ? getEvents(id).filter((e) => e.kind === 'user').length : undefined));
+      const outcomes = routeOutcomes(rows, (id) => {
+        if (!getTask(id)) return undefined;
+        // Automatic retries continue the same request and do not count as extra turns for calibration.
+        return getEvents(id).filter((e) => e.kind === 'user' && !e.resume).length;
+      });
       const count = (v: string) => outcomes.filter((o) => o.verdict === v).length;
       const effort = {
         low: outcomes.filter((o) => o.startEffort === 'low').length,

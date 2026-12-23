@@ -1,5 +1,5 @@
 import type { SlackView } from "../kit/lib/slackview.mjs";
-import { rankBy, terms } from "./search.ts";
+import { fold, rankBy, terms } from "./search.ts";
 
 // Slack's message format for the Inbox's Slack view (docs/inbox.md, "Reading Slack"; pure, tested in slackview.test.ts).
 // Slack sends "mrkdwn": *bold*, _italic_, ~strike~, `code`, ```code blocks```, "> " quotes, and its own <…> entities
@@ -216,11 +216,12 @@ export function mentionQuery(text: string, caret: number): { start: number; q: s
   return m ? { start: caret - m[2].length - 1, q: m[2] } : null;
 }
 
-/** Members whose display name, full name or a word of them starts with the query, the first ones first. */
+/** Members whose display name, full name or a word of them starts with the query (accents do not count: "jose"
+ *  finds José), the first ones first. */
 export function matchMembers(members: Member[], q: string, limit = 8): Member[] {
-  const s = q.toLowerCase();
-  const words = (m: Member) => [m.name, m.full ?? ""].flatMap((x) => x.toLowerCase().split(/[\s._-]+/)).filter(Boolean);
-  const head = members.filter((m) => m.name.toLowerCase().startsWith(s) || (m.full ?? "").toLowerCase().startsWith(s));
+  const s = fold(q);
+  const words = (m: Member) => [m.name, m.full ?? ""].flatMap((x) => fold(x).split(/[\s._-]+/)).filter(Boolean);
+  const head = members.filter((m) => fold(m.name).startsWith(s) || fold(m.full ?? "").startsWith(s));
   const rest = members.filter((m) => !head.includes(m) && words(m).some((w) => w.startsWith(s)));
   return [...head, ...rest].slice(0, limit);
 }
@@ -241,16 +242,15 @@ export function toSlackText(text: string, people: Member[]): string {
   const keep: string[] = [];
   // Match names before escaping the text. Keep Slack markup intact through that final escape.
   const preserve = (value: string) => `\u0000${keep.push(value) - 1}\u0000`;
-  let out = text.replace(/<(@[UW][A-Z0-9]+|#[CG][A-Z0-9]+(\|[^<>]*)?|!(here|channel|everyone)|https?:[^<>\s]+)>/g, preserve);
+  let out = text.replace(/<(@[UW][A-Z0-9]+|#[CG][A-Z0-9]+(\|[^<>]*)?|!(here|channel|everyone)|https?:[^<>\s|]+(?:\|[^<>\r\n]*)?)>/g, preserve);
   // The lookbehind reads the text itself, so "@Ana and @Bo" finds both.
   // Protect only the @ signs in bare URLs so the rest of the URL still gets normal Slack escaping.
   out = out.replace(/https?:\/\/[^\s<>]+/gi, (url) => url.replace(/@/g, () => `\u0000${keep.push("@") - 1}\u0000`));
-  out = out.replace(/(?<![\p{L}\p{N}_@.])@([\p{L}\p{N}][^\n@]{0,80})/gu, (all, rest: string) => {
+  out = out.replace(/(?<![\p{L}\p{N}_@.])@([\p{L}\p{N}_-][^\n@]{0,80})/gu, (all, rest: string) => {
     const low = rest.toLowerCase();
     const hit = sorted.find((n) => low.startsWith(n) && !/[\p{L}\p{N}_]/u.test(rest.charAt(n.length)));
     if (hit) return preserve(`<@${names.get(hit)}>`) + rest.slice(hit.length);
-    // A scope like @channel-tools in a package name is not a broadcast.
-    const special = /^(here|channel|everyone)(?![\p{L}\p{N}_]|-[\p{L}\p{N}_])/u.exec(low);
+    const special = /^(here|channel|everyone)(?![\p{L}\p{N}_\-/]|\.[\p{L}\p{N}])/u.exec(low);
     if (special) return preserve(`<!${special[1]}>`) + rest.slice(special[1].length);
     return all;
   });

@@ -676,14 +676,18 @@ function onAllowEvent(ev, { name, cua }) {
 
 // The first-start screen "Allow Dreamshift on this Mac": the state of Dreamshift's own permissions, and a way to ask for one
 // (the macOS prompt where there is one, else the right pane of System Settings).
+// Windows answers its microphone switch only (`statusFor`), so a "blocked" line clears once it is on again (#1348).
 ipcMain.handle('permissions:status', (e) => {
   if (!fromOurPage(e)) throw new Error('not allowed');
-  if (process.platform !== 'darwin') return null;
-  return perms.describe({
-    accessibility: systemPreferences.isTrustedAccessibilityClient(false),
-    microphone: systemPreferences.getMediaAccessStatus('microphone'),
-    helper: dict ? dict.status().helper : 'missing',
-  });
+  return perms.statusFor(process.platform, () =>
+    process.platform === 'darwin'
+      ? {
+          accessibility: systemPreferences.isTrustedAccessibilityClient(false),
+          microphone: systemPreferences.getMediaAccessStatus('microphone'),
+          helper: dict ? dict.status().helper : 'missing',
+        }
+      : { microphone: systemPreferences.getMediaAccessStatus('microphone') },
+  );
 });
 ipcMain.handle('permissions:ask', async (e, kind) => {
   if (!fromOurPage(e)) throw new Error('not allowed');
@@ -1609,14 +1613,15 @@ async function joinServer(code) {
     mesh.replaceState(state);
     state = null;
     // A server this app created (Create my server): keep where it is (provider, id; never a token) for "Delete this server".
-    const cloud = readSetup()?.cloud;
+    const own = setupWatch.joinIsSetups(setupModel?.view, code);
+    const cloud = own ? readSetup()?.cloud : undefined;
     // The same network keeps its proxy port (the page's own storage belongs to its address; free again now).
     server.writeMesh(SERVER_FILE, { control: j.control, target: j.target, port: prev || port, cloud });
     // Joined and kept in server.json: only now it leaves the list of created servers that wait for a join.
     const kept = server.readCloud(SERVER_FILE);
     if (cloud && kept && kept.provider === cloud.provider && String(kept.id) === String(cloud.id)) createdServers.remove(cloud.provider, cloud.id);
     console.log(`[mesh] joined ${mesh.serverName(j.target)}`);
-    forgetSetup(); // a server set up without SSH: done once this computer is in
+    if (own) forgetSetup(); // a server set up without SSH: done once this computer is in
   } catch (err) {
     node?.stop();
     // A join that did not work leaves the old node's folder as it was; its own fresh folder goes (once the helper ended).

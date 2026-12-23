@@ -343,6 +343,24 @@ test('Split: one card per part, no repeat of an open one; Split starts the task 
   assert.equal(r3.isError, undefined, 'no waiting time between proposals');
 });
 
+test('An agent never clicks Merge or Split on its own card through api (#6242)', async () => {
+  const into = work('Agent merge target');
+  const t = work('Agent merge source');
+  s.proposeMerge(t, into, 'same branch');
+  await dreamshiftTools(t.id, () => ({ ask: null, done: null })).find((x) => x.name === 'propose_split')!.handler({ title: 'Agent split', brief: 'Do it.', reason: 'Other area.' });
+  const [merge, split] = [cards(t.id).find((c) => c.proposal?.kind === 'merge')!, cards(t.id).find((c) => c.proposal?.kind === 'split')!];
+  const before = store.listTasks().length;
+  // The task's own agent (multiplayer actor) and the single-user form (via the task): both are the agent.
+  for (const ctx of [{ person: 'ann', actor: { kind: 'agent' as const, taskId: t.id, person: 'ann' }, via: t.id }, { person: 'ann', actor: { kind: 'person' as const, person: 'ann' }, via: t.id }]) {
+    for (const [picked, card] of [['merge', merge], ['split', split]] as const) {
+      assert.equal((await callApi(ctx as never, 'POST', resolveSelfPath('/api/tasks/self/reply', t.id), { text: picked, askId: card.id, mode: 'continue' })).status, 403, `${picked} by the agent`);
+    }
+  }
+  assert.equal(store.getTask(t.id)?.status !== 'archived', true, 'not merged');
+  assert.equal(store.listTasks().length, before, 'no chat started');
+  assert.ok(cards(t.id).every((c) => !c.answered), 'both cards stay open');
+});
+
 test('Keep together: remembered for that part of that task', async () => {
   const t = work('App and docs');
   const split = dreamshiftTools(t.id, () => ({ ask: null, done: null })).find((x) => x.name === 'propose_split')!;
@@ -624,4 +642,35 @@ test('a side chat at work counts for its main task: its collision gets a card wh
   assert.deepEqual(cards(main.id).map((c) => c.proposal), [{ kind: 'merge', other: other.id }]);
   assert.deepEqual(cards(side.id), []);
   for (const t of [main, side, other]) store.updateTask(t.id, { status: 'archived', busy: false });
+});
+
+test('a side chat idle with edits counts while its main task works: its collision gets a card', () => {
+  s.resetStreams();
+  for (const t of store.listTasks()) if (t.status !== 'archived') store.updateTask(t.id, { status: 'archived', busy: false });
+  const main = work('Working main', wt);
+  const side = store.createTask({ prompt: 'Do: side edits', cwd: wt, model: 'opus', title: 'Side edits', owner: 'ann', sideOf: main.id });
+  const other = work('Other branch work', wt);
+  store.updateTask(other.id, { createdAt: main.createdAt - 60_000, status: 'input', busy: false });
+  store.updateTask(main.id, { status: 'working', busy: true });
+  store.updateTask(side.id, { status: 'input', busy: false });
+  edit(side.id, path.join(wt, 'src/side-stream.ts'));
+  edit(other.id, path.join(wt, 'src/side-stream.ts'));
+  assert.equal(s.checkCollisions(Date.now() + 60 * 86_400_000), 1);
+  assert.deepEqual(cards(main.id).map((c) => c.proposal), [{ kind: 'merge', other: other.id }]);
+  for (const t of [main, side, other]) store.updateTask(t.id, { status: 'archived', busy: false });
+});
+
+test('Split that cannot start (no model for the provider): the card stays open, no chat starts', async () => {
+  fs.writeFileSync(path.join(data, 'providers.json'), JSON.stringify([{ id: 'ollama', kind: 'ollama', name: 'Ollama', baseUrl: 'http://127.0.0.1:1', models: [] }]));
+  const t = store.createTask({ prompt: 'Website and billing', cwd: repo, model: '', provider: 'ollama', title: 'Split without a model', owner: 'ann' });
+  store.updateTask(t.id, { status: 'input' });
+  store.addEvent(t.id, { kind: 'ask', question: 'Split “Billing export” into its own chat?', options: [{ label: 'Split', reply: 'split' }, { label: 'Keep together', reply: 'together' }], links: [], commands: [], proposal: { kind: 'split', title: 'Billing export', brief: 'Build the CSV export.' } });
+  const card = () => cards(t.id)[0];
+  const before = store.listTasks().length;
+  const r1 = await reply(t.id, 'split', card().id);
+  assert.equal(r1.status, 400, JSON.stringify(r1.body));
+  assert.ok(!card().answered, 'the card stays open');
+  assert.equal(store.listTasks().length, before, 'no chat started');
+  fs.rmSync(path.join(data, 'providers.json'));
+  store.updateTask(t.id, { status: 'archived' });
 });

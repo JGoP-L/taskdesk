@@ -598,7 +598,7 @@ export const FR_CHAT: Record<string, string> = {
   "Question on next step {n} · {label}": "Question sur l’étape {n} · {label}",
   "Start {n} steps": "Lancer {n} étapes",
   "Start 1 step": "Lancer 1 étape",
-  "Start step 1": "Lancer l’étape 1",
+  "Start: {step}": "Lancer : {step}",
   "Starts the ticked steps": "Lance les étapes cochées",
   "Starts the first, recommended step": "Lance la première étape, recommandée",
   "Question on option {n} · {label}": "Question sur l’option {n} · {label}",
@@ -691,4 +691,6 @@ export const FR_CHAT: Record<string, string> = {
   "Form": "Formulaire",
   "Type it in the reply box": "Écris-le dans le champ de saisie",
   "Field {n} of {of}": "Champ {n} sur {of}",
+  "Sends when you are back online": "Envoyé dès que vous êtes de nouveau en ligne",
+  "It did not reach the server (the connection dropped or Dreamshift restarted). It goes out by itself once the connection is back; Retry sends it now.": "Il n’a pas atteint le serveur (la connexion a été coupée ou Dreamshift a redémarré). Il part tout seul dès que la connexion revient ; Réessayer l’envoie maintenant.",
 };

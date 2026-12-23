@@ -24,7 +24,7 @@ import { clip } from '../web/imagerefs.ts';
 
 /** `names`: how each allowed user is called ("Ada"), shown next to their id in Settings. `dms`: each allowed user's
  *  direct message and the last message handled there. */
-type Config = { allow: string[]; names?: Record<string, string>; dms?: Record<string, { channel: string; last: string }>; chatId: string | null; bot: string | null; botUserId: string | null; appId: string | null };
+type Config = { allow: string[]; names?: Record<string, string>; dms?: Record<string, { channel: string; last: string }>; chatId: string | null; chatUser?: string | null; bot: string | null; botUserId: string | null; appId: string | null };
 type Secret = { token: string };
 const files = store<Config, Secret>('discord', () => ({ allow: [], chatId: null, bot: null, botUserId: null, appId: null }));
 
@@ -80,21 +80,23 @@ async function call<T = Record<string, unknown>>(token: string, method: string, 
 
 // ---------- text ----------
 
-/** Markdown as Discord shows it: nearly the same; images become their address, deep headings bold, tables code. */
+/** Markdown as Discord shows it: nearly the same; images become their address, deep headings bold, tables code.
+ *  `\u0000` goes first, as in `toChatText`: it is the mark a part set aside carries, so a message that holds one of its
+ *  own would be read as such a part and come back as another part's text. */
 export function toDiscord(md: string): string {
   const blocks: string[] = [];
   const aside = (m: string) => `\u0000${blocks.push(m) - 1}\u0000`;
   let s = md
-    .replace(/\r/g, '')
+    .replace(/[\r\u0000]/g, '')
     .replace(/```[\s\S]*?```/g, aside)
     .replace(/`([^`\n]+)`/g, aside);
   s = s
-    .replace(/!\[[^\]]*\]\(([^)\s]+)\)/g, '$1')
+    .replace(/!\[[^\]]*\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, '$1')
     .replace(/^#{4,6}\s+(.+)$/gm, (_m, h: string) => `**${unbold(h)}**`)
     // A markdown table: Discord draws none, so it goes as a code block (columns stay aligned).
     .replace(/(^\|.*\|[ \t]*\n\|[ \t:|-]+\|[ \t]*\n(?:\|.*\|[ \t]*(?:\n|$))*)/gm, (t) => `\`\`\`\n${t.replace(/\n$/, '')}\n\`\`\`\n`)
     .replace(/\n{3,}/g, '\n\n');
-  return s.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => blocks[Number(i)]).trim();
+  return s.replace(/\u0000(\d+)\u0000/g, (m, i: string) => blocks[Number(i)] ?? m).trim();
 }
 
 /** A message as Discord sends it, back to plain text: mentions readable. */
@@ -102,7 +104,10 @@ export const fromDiscord = (t: string, names: Record<string, string> = {}) =>
   t
     .replace(/<@!?(\d+)>/g, (_m, id: string) => `@${names[id] ?? id}`)
     .replace(/<a?:(\w+):\d+>/g, ':$1:')
-    .replace(/<t:(\d+)(?::\w)?>/g, (_m, s: string) => new Date(Number(s) * 1000).toISOString());
+    .replace(/<t:(\d+)(?::\w)?>/g, (m, s: string) => {
+      const d = new Date(Number(s) * 1000);
+      return Number.isNaN(d.getTime()) ? m : d.toISOString();
+    });
 
 // ---------- state ----------
 
@@ -179,8 +184,13 @@ export function setDiscordAllow(person: string | null, ids: unknown): DiscordSta
   const list = (Array.isArray(ids) ? ids : [ids]).map((x) => String(x ?? '').trim());
   if (list.some((x) => !/^\d{17,20}$/.test(x))) throw new Error('Discord user ids are 17 to 20 digits (Settings › Advanced › Developer Mode, then your profile › Copy User ID).');
   // The place in a removed user's DM goes: what they write until they are allowed again must not run then.
-  const dms = Object.fromEntries(Object.entries(files.read(person).dms ?? {}).filter(([user]) => list.includes(user)));
-  files.write(person, { allow: [...new Set(list)], dms });
+  const cfg = files.read(person);
+  const dms = Object.fromEntries(Object.entries(cfg.dms ?? {}).filter(([user]) => list.includes(user)));
+  // The chat's reply address follows the list too: a user taken off it gets nothing more (scheduled runs included)
+  // until an allowed user writes. Whose DM it is: `chatUser`, else (written before it) the DM cursor of that channel.
+  const owner = cfg.chatUser ?? Object.entries(cfg.dms ?? {}).find(([, d]) => d.channel === cfg.chatId)?.[0];
+  const keep = !!cfg.chatId && !!owner && list.includes(owner);
+  files.write(person, { allow: [...new Set(list)], dms, ...(cfg.chatId && !keep ? { chatId: null, chatUser: null } : {}) });
   // A user added now gets their place at once, so their first message counts also when Dreamshift is away then.
   const sec = files.secret(person);
   if (sec && conns.get(keyOf(person))?.state === 'connected') queueCatchUp(person, sec.token);
@@ -192,7 +202,7 @@ export function discordUnlink(person: string | null): DiscordStatus {
   stop(person);
   dropCodes(person, 'discord');
   files.setSecret(person, null);
-  files.write(person, { bot: null, botUserId: null, appId: null, allow: [], names: {}, dms: {}, chatId: null });
+  files.write(person, { bot: null, botUserId: null, appId: null, allow: [], names: {}, dms: {}, chatId: null, chatUser: null });
   conns.delete(keyOf(person));
   return discordStatus(person);
 }
@@ -397,7 +407,7 @@ async function pointToDm(person: string | null, token: string, user: User | unde
   if (Date.now() - last < 10 * 60_000) return;
   hinted.set(user.id, Date.now());
   const dm = await call<{ id: string }>(token, 'POST', '/users/@me/channels', { recipient_id: user.id });
-  if (files.read(person).chatId !== dm.id) files.write(person, { chatId: dm.id });
+  if (files.read(person).chatId !== dm.id || files.read(person).chatUser !== user.id) files.write(person, { chatId: dm.id, chatUser: user.id });
   await call(token, 'POST', `/channels/${dm.id}/messages`, { content: 'I answer only here, in this direct message. Write to me here; /help shows the commands.' });
 }
 
@@ -419,7 +429,7 @@ async function onMessage(person: string | null, token: string, msg: Message) {
   if (handled.size > 2000) handled.delete(handled.values().next().value!);
   // Before the message runs: after a crash in the middle it does not run a second time.
   keepPlace(person, msg.author.id, msg.channel_id, msg.id);
-  if (cfg.chatId !== msg.channel_id) files.write(person, { chatId: msg.channel_id });
+  if (cfg.chatId !== msg.channel_id || cfg.chatUser !== msg.author.id) files.write(person, { chatId: msg.channel_id, chatUser: msg.author.id });
   if (who === 'joined') return say(person, ownWords(person, 'Linked. This chat is your Dreamshift agent now. Write to start. /help shows the commands.'), [], { via: discordChannel });
   let audio: Buffer | undefined;
   const got: string[] = [];
@@ -511,7 +521,7 @@ async function onInteraction(person: string | null, token: string, it: Interacti
     if (mine) await pointToDm(person, token, user).catch((e: Error) => console.error(`[discord] ${keyOf(person)}: ${e.message}`));
     return;
   }
-  if (it.channel_id && files.read(person).chatId !== it.channel_id) files.write(person, { chatId: it.channel_id });
+  if (it.channel_id && (files.read(person).chatId !== it.channel_id || files.read(person).chatUser !== user?.id)) files.write(person, { chatId: it.channel_id, chatUser: user?.id ?? null });
   if (it.type === 2 && it.data?.name) {
     // The command shows as the person's line; the answer comes as a normal message.
     await reply({ type: 4, data: { content: `/${it.data.name}` } });

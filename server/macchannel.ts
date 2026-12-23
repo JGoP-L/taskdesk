@@ -35,7 +35,7 @@ import { mcpDispatch } from './mcpdispatch.ts';
 import { afterCardCommand } from './asks.ts';
 import { type MacAction, OUTPUT_MAX, actionLabel, outputMaxOf } from './macactions.ts';
 import type { RelayRequest } from './passkey.ts';
-import { type GuardScope, scopeOf } from './macguardsig.ts';
+import { type GuardScope, jobReason, scopeOf } from './macguardsig.ts';
 import { type CuaConnector, cuaConnector, spawnAllowed } from './computercua.ts';
 import { type ClaudeThere, claudeThereOf } from './claudethere.ts';
 import { type AgentsThere, agentsThereOf, computerBins } from './agentready.ts';
@@ -1468,11 +1468,14 @@ export async function runOnMac(person: string | null, taskId: string, cmd: MacCo
     const context = jobContext(person, taskId);
     // Mac guard: the grant of this task for this Mac (asked on the Mac / iPhone when there is none).
     const scope = scopeOf(base);
+    // What the person approves: the whole job (its folder, a fingerprint where the text cannot show all of it); the
+    // computer checks a one-job grant against the same text (macguardsig.ts jobReason).
+    const reason = jobReason(base);
     let grant: string | null = null;
     let refused: string | null = null;
     if (scope) {
       try {
-        grant = await grantProvider(person, taskId, scope, `run_on_mac: ${shown}`.slice(0, 1200), macId);
+        grant = await grantProvider(person, taskId, scope, reason, macId);
       } catch (e) {
         refused = (e as Error).message;
       }
@@ -1498,7 +1501,7 @@ export async function runOnMac(person: string | null, taskId: string, cmd: MacCo
     if (grant && scope && !refused && r.exitCode === null && /needs an approval for/.test(r.error ?? '')) {
       grantRefused(person, grant, macId);
       try {
-        const again = await grantProvider(person, taskId, scope, `run_on_mac: ${shown}`.slice(0, 1200), macId);
+        const again = await grantProvider(person, taskId, scope, reason, macId);
         jobsOf(key, macId).delete(id);
         r = await send(again, randomUUID());
       } catch (e) {
@@ -1876,7 +1879,9 @@ function cardDone(taskId: string, cmd: Command, r: MacResult, card: { askId: str
   else if (code !== 0) notify(taskId, `The command \`${cmd.command}\` failed on the computer (exit code ${r.exitCode ?? 'none'}${r.error ? `: ${r.error}` : ''}).${cmd.secret ? '' : `\nOutput (last lines):\n\`\`\`\n${tailOf(r)}\n\`\`\``}\nThe card stays open for its other commands; once each ran, you get all results.`, 'wait');
 }
 
-const tailOf = (r: MacResult) => (r.error ? `${r.output ? `${r.output.slice(-1500)}\n` : ''}${r.error}` : r.output.slice(-1500));
+export const outputTail = (text: string, max: number) => text.slice(-max).replace(/^[\uDC00-\uDFFF]/, '');
+
+const tailOf = (r: MacResult) => (r.error ? `${r.output ? `${outputTail(r.output, 1500)}\n` : ''}${r.error}` : outputTail(r.output, 1500));
 
 /** The task is archived, deleted or handed over (taskapprovals.ts): the card commands approved for a computer that was
  *  away do not run any more; a new owner's computer must never run what the old owner approved. */
@@ -1922,7 +1927,7 @@ async function runQueued(person: string | null, macId?: string) {
 export function resultText(cmd: { command: string; secret?: boolean; mac?: string }, r: MacResult, why: string): string {
   const on = cmd.mac && r.mac ? r.mac : 'the computer';
   if (r.exitCode === null) return `It did not run on ${on}: ${r.error ?? 'unknown error'}.`;
-  const out = cmd.secret ? '(Output not shown: secret.)' : `Output:\n\`\`\`\n${(r.output || '').slice(-8000)}\n\`\`\``;
+  const out = cmd.secret ? '(Output not shown: secret.)' : `Output:\n\`\`\`\n${outputTail(r.output || '', 8000)}\n\`\`\``;
   return `Ran on ${on} (${why}), exit code ${r.exitCode}.\n${out}`;
 }
 

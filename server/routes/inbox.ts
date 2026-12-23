@@ -214,6 +214,7 @@ export async function search(person: string | null, q: string): Promise<{ q: str
             if (s.channel === 'slack' && (parsed.in === 'inbox' || parsed.in === 'done')) {
               if (!thread || snoozed || (thread.state === 'done') !== (parsed.in === 'done')) continue;
             }
+            if (s.channel === 'slack' && thread && !snoozed && (thread.state === 'done' ? parsed.excludeDone : parsed.excludeInbox)) continue;
             hits.push({ ...h, source: s.id, ...(thread ? { known: thread.id } : {}) });
           }
           return hits;
@@ -361,8 +362,9 @@ export async function sendHeld(person: string | null, item: OutItem): Promise<Ou
   }
   const b = r.body as { error?: string; draft?: { state?: string; error?: string }; messages?: { id: string; url?: string; fromMe?: boolean }[] };
   // Read the answer before the draft goes back (the answer may be the thread itself).
+  // A forward reports failure through its status. The draft belongs to a separate reply, which may have failed.
   const failed: OutSendResult | null =
-    r.status !== 200 ? { ok: false, error: b.error ?? 'Could not send' } : b.draft?.state === 'failed' ? { ok: false, error: b.draft.error ?? 'Could not send', unsure: /^Not sure it went out/.test(b.draft.error ?? '') } : null;
+    r.status !== 200 ? { ok: false, error: b.error ?? 'Could not send' } : !forward && b.draft?.state === 'failed' ? { ok: false, error: b.draft.error ?? 'Could not send', unsure: /^Not sure it went out/.test(b.draft.error ?? '') } : null;
   putBack(!failed);
   if (failed) return failed;
   // An undo-window reply put the conversation in Done locally at Send without touching Gmail yet; mirror it now that it sent.
