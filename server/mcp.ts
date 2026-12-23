@@ -11,6 +11,7 @@ import { cleanMcp, getSettings, type McpRule, type McpSettings } from './setting
 import { isMultiplayer, type Person } from './people.ts';
 import { DATA_DIR } from './store.ts';
 import { kitHome, listConnectors, type KitPerson } from './kit.ts';
+import { kitBin } from './kitcmd.ts';
 import { isInside } from './safefile.ts';
 
 const CLAUDE_JSON = path.join(os.homedir(), '.claude.json');
@@ -175,9 +176,9 @@ export function sessionServers<T>(cwd: string, pick: McpPick, remote: boolean, s
 //
 // A person's Claude session runs as their Linux user and reads their own ~/.claude.json, where their taskdesk
 // registers their connectors (local ones as `taskdesk run <name>`, or every one as http to their gateway). When
-// Taskdesk names the connectors itself (a folder limit, a fresh scheduled run) it points them at the gateway with
+// Dreamshift names the connectors itself (a folder limit, a fresh scheduled run) it points them at the gateway with
 // `taskdesk headers <name> --gateway` as the headersHelper (run as them), which prints the gateway's key for every
-// kind of connector. Taskdesk adds no connector of its own there (only its task tools and the server browser). The person's folder rules live in
+// kind of connector. Dreamshift adds no connector of its own there (only its task tools and the server browser). The person's folder rules live in
 // <DATA_DIR>/people/<id>/mcp.json; a folder with a limit gets exactly those connectors of the person's gateway.
 
 const rulesFile = (person: string) => path.join(DATA_DIR, 'people', person, 'mcp.json');
@@ -197,6 +198,12 @@ export function personRules(person: string): McpSettings {
   }
 }
 
+/** A renamed connector keeps its place in every folder rule and in the default (kit rename, routes/connectors.ts). */
+export function renameInRules(r: McpSettings, from: string, to: string): McpSettings {
+  const swap = (list: string[]) => [...new Set(list.map((n) => (n === from ? to : n)))];
+  return { rules: r.rules.map((x) => ({ ...x, servers: swap(x.servers) })), default: r.default === null ? null : swap(r.default) };
+}
+
 export function savePersonRules(person: string, v: unknown): McpSettings {
   const clean = cleanMcp(v);
   const file = rulesFile(person);
@@ -214,7 +221,8 @@ export function gatewayServer(person: Pick<Person, 'id' | 'linuxUser' | 'gateway
     url: `http://127.0.0.1:${person.gateway.port}/u/${encodeURIComponent(person.id)}/mcp/${encodeURIComponent(name)}`,
     // --gateway: the gateway's bearer key also for a connector the person's kit runs itself (stdio in ~/.claude.json),
     // whose own headers would be empty and get a 403 from the gateway.
-    headersHelper: `${kitHome(person)}/.local/bin/taskdesk headers ${name} --gateway`,
+    // The server's kit itself (the same file the person's ~/.local/bin links lead to), under the command's new name.
+    headersHelper: `${kitBin()} headers ${name} --gateway`,
   } as McpServerConfig;
 }
 

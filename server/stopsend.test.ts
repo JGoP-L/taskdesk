@@ -91,7 +91,7 @@ process.on('SIGTERM', () => { ev('sigterm'); process.exit(fs.existsSync(task + '
 // Fake Codex (start <unit>.codex.<k>): saves its prompt (stdin) to <unit>.codex.<k>.prompt and starts a turn. The first
 // start of a task works until SIGTERM, then exits 2 s later (1 with <unit>.fail-on-stop). A later start answers once
 // <unit>.codex.<k>.release exists, or fails at once with "out of credits" when <unit>.codex-out-of-credits exists. The
-// first start's turn fails once <unit>.codex.0.fail exists.
+// first start's turn fails once <unit>.codex.0.fail exists, with its text (else "The model stopped.").
 const fakeCodex = path.join(dir, 'fake-codex.mjs');
 fs.writeFileSync(
   fakeCodex,
@@ -112,7 +112,7 @@ process.stdin.on('end', () => {
     process.on('SIGTERM', () => setTimeout(() => process.exit(fs.existsSync(task + '.fail-on-stop') ? 1 : 0), 2000));
     setInterval(() => {
       if (!fs.existsSync(L + '/' + unit + '.fail')) return;
-      out({ type: 'turn.failed', error: { message: 'The model stopped.' } });
+      out({ type: 'turn.failed', error: { message: fs.readFileSync(L + '/' + unit + '.fail', 'utf8') || 'The model stopped.' } });
       process.exit(1);
     }, 50);
     return;
@@ -180,6 +180,13 @@ const { send, stop, cancelQueued, sendNow, isRunning, runJobNow } = await import
 const { unitForTask } = await import('./runas.ts');
 process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
 
+/** Writes a file the fakes read the text of (a `.fail`) whole, in one rename: writeFileSync creates it empty first, and
+ *  a fake that polls in between reads no text (a bare exit 1 in place of the error the test names). */
+function put(file: string, text: string) {
+  fs.writeFileSync(`${file}.tmp`, text);
+  fs.renameSync(`${file}.tmp`, file);
+}
+
 type Engine = 'claude' | 'codex';
 const ENGINES: Engine[] = ['claude', 'codex'];
 const SAM = { person: 'sam' };
@@ -188,8 +195,8 @@ const SAM = { person: 'sam' };
 function reads(engine: Engine, unit: string, k: number): string[] {
   if (engine === 'codex') {
     const f = path.join(log, `${unit}.codex.${k}.prompt`);
-    // Without the step list's rule Taskdesk puts in front of a message for engines without a prompt hook (runner.ts).
-    return fs.existsSync(f) ? [fs.readFileSync(f, 'utf8').replace(/^\[Taskdesk: Step list:[\s\S]*?\]\n\n/, '')] : [];
+    // Without the step list's rule Dreamshift puts in front of a message for engines without a prompt hook (runner.ts).
+    return fs.existsSync(f) ? [fs.readFileSync(f, 'utf8').replace(/^\[Dreamshift: Step list:[\s\S]*?\]\n\n/, '')] : [];
   }
   const f = path.join(log, `${unit}.${k}.events`);
   if (!fs.existsSync(f)) return [];
@@ -395,9 +402,9 @@ describe('a message after Stop', { concurrency: true }, () => {
     });
 
     test(`${engine}: a slash command sent after Stop goes alone into the next turn`, async () => {
-      // Given: the task works; the session has a /review command and Taskdesk kept a note for the next turn.
+      // Given: the task works; the session has a /review command and Dreamshift kept a note for the next turn.
       const { id, unit } = await working(engine);
-      store.updateTask(id, { commands: [{ name: 'review', description: 'Review the code' }], notes: ['[Taskdesk: a kept note]'] });
+      store.updateTask(id, { commands: [{ name: 'review', description: 'Review the code' }], notes: ['[Dreamshift: a kept note]'] });
       // When
       stop(id);
       await send(id, '/review', 'continue', 'person', undefined, SAM);
@@ -439,7 +446,7 @@ describe('a message queued when the session fails', { concurrency: true }, () =>
     await send(id, 'and check the logs', 'continue', 'person', undefined, SAM);
     await until('the session holds it queued', () => fs.readFileSync(path.join(log, `${unit}.0.events`), 'utf8').includes('queued:and check the logs'));
     // When: the session fails (it is gone: the retry starts a new one with the conversation so far).
-    fs.writeFileSync(path.join(log, `${unit}.0.fail`), 'No conversation found with session ID: s-x');
+    put(path.join(log, `${unit}.0.fail`), 'No conversation found with session ID: s-x');
     await until('the message waits Queued', () => store.getTask(id)?.unread?.length === 1);
     const queued = userEv(id, 'and check the logs')?.queued;
     await until('the retry read a message', () => reads('claude', unit, 1).length > 0);
@@ -457,8 +464,8 @@ describe('a message queued when the session fails', { concurrency: true }, () =>
     const { id, unit } = await working('codex');
     void send(id, 'and check the logs', 'continue', 'person', undefined, SAM);
     await until('the message waits in the turn', () => userEv(id, 'and check the logs')?.queued === true);
-    // When
-    fs.writeFileSync(path.join(log, `${unit}.codex.0.fail`), '');
+    // When: Codex refuses its key (a sign-in failure: the chat moves on at once).
+    put(path.join(log, `${unit}.codex.0.fail`), 'Error: 403 Forbidden: this API key is not allowed');
     await until('Claude read a message', () => reads('claude', unit, 0).length > 0);
     // Then
     const read = reads('claude', unit, 0)[0];
@@ -517,8 +524,8 @@ test('codex: the answer to an older card waits for the scheduled run at work, al
   await until('the run works', () => reads('codex', unit, 0).length > 0);
   await send(id, 'Archive, please', 'continue', 'person', card.id, SAM);
   assert.equal(userEv(id, 'Archive, please')?.queued, true, 'the run goes on');
-  // The run fails, and Taskdesk starts it again (its own retry says this after 30 s).
-  fs.writeFileSync(path.join(log, `${unit}.codex.0.fail`), '');
+  // The run fails for a moment (its stream drops), and Dreamshift starts it again (its own retry says this after 30 s).
+  put(path.join(log, `${unit}.codex.0.fail`), 'stream disconnected before completion');
   await until('the run failed', () => !isRunning(id));
   void send(id, 'Continue where you stopped.', 'continue', 'system');
   fs.writeFileSync(path.join(log, `${unit}.codex.1.release`), '');
@@ -544,9 +551,9 @@ test('Codex keeps replies sent during Send now shutdown behind the selected mess
   }
 });
 
-// #3911: Stop while Taskdesk looks for another subscription after a failed turn or usage limit.
-describe('Stop while Taskdesk looks for another subscription', () => {
-  for (const [name, file, text] of [['a failed turn', 'fail', 'some engine failure'], ['a usage limit', 'limit', '']] as const)
+// #3911: Stop while Dreamshift looks for another subscription after a failed turn or usage limit.
+describe('Stop while Dreamshift looks for another subscription', () => {
+  for (const [name, file, text] of [['a failed turn', 'fail', 'Your credit balance is too low to access the Anthropic API.'], ['a usage limit', 'limit', '']] as const)
     test(`after ${name}: the task stays Stopped, no turn starts`, async () => {
       const prevSecrets = process.env.TASKDESK_SECRETS_DIR;
       const prevProviders = fs.readFileSync(path.join(data, 'providers.json'), 'utf8');

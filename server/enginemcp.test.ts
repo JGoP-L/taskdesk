@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import { CALLER, setTaskdeskHandler, dropEngineServers, engineSafeAnswer, engineSafeSchema, engineServerNames, handleEngineMcp, re2SafePattern, registerEngineServers, splitMcpTool, type SdkServer } from './enginemcp.ts';
+import { CALLER, setDreamshiftHandler, dropEngineServers, engineSafeAnswer, engineSafeSchema, engineServerNames, handleEngineMcp, re2SafePattern, registerEngineServers, splitMcpTool, type SdkServer } from './enginemcp.ts';
 
 /** A fake SDK server like proxyServer's: answers tools/list and tools/call, out of order. */
 function fake(name: string): SdkServer & { calls: string[] } {
@@ -125,7 +125,7 @@ test('connectors: call_tool sends only a text name and an object as arguments, w
 });
 
 test('connectors: call_tool reaches the taskdesk tools too', async () => {
-  setTaskdeskHandler(async (taskId, m) => ({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: `${taskId}:${(m.params as { name: string }).name}` }] } }));
+  setDreamshiftHandler(async (taskId, m) => ({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: `${taskId}:${(m.params as { name: string }).name}` }] } }));
   const r = await handleEngineMcp('t4', CALLER, { id: 9, method: 'tools/call', params: { name: 'call_tool', arguments: { server: 'taskdesk', tool: 'report_done', arguments: { summary: 'x' } } } });
   assert.equal(r!.id, 9);
   assert.equal((r!.result as { content: { text: string }[] }).content[0].text, 't4:report_done');
@@ -204,9 +204,25 @@ test('engineSafeSchema: an array without items gets items {} at any depth; the r
   assert.deepEqual(safe.default, { tags: [] });
 });
 
-test('engineSafeAnswer: only a tools/list answer changes', () => {
-  const list = { jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'a', inputSchema: { type: 'object', properties: { v: { type: 'array' } } } }, { name: 'b' }] } };
-  assert.deepEqual(engineSafeAnswer({ method: 'tools/list' }, list).result.tools, [{ name: 'a', inputSchema: { type: 'object', properties: { v: { type: 'array', items: {} } } } }, { name: 'b' }]);
+test('engineSafeAnswer: only a tools/list answer changes, and null or empty inputSchema becomes an object schema', () => {
+  const list = {
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      tools: [
+        { name: 'a', inputSchema: { type: 'object', properties: { v: { type: 'array' } } } },
+        { name: 'b' },
+        { name: 'c', inputSchema: null },
+        { name: 'd', inputSchema: {} },
+      ],
+    },
+  };
+  assert.deepEqual(engineSafeAnswer({ method: 'tools/list' }, list).result.tools, [
+    { name: 'a', inputSchema: { type: 'object', properties: { v: { type: 'array', items: {} } } } },
+    { name: 'b' },
+    { name: 'c', inputSchema: { type: 'object', properties: {} } },
+    { name: 'd', inputSchema: { type: 'object', properties: {} } },
+  ]);
   const call = { jsonrpc: '2.0', id: 2, result: { tools: [{ name: 'x', inputSchema: { type: 'array' } }] } };
   assert.equal(engineSafeAnswer({ method: 'tools/call' }, call), call);
   assert.equal(engineSafeAnswer({ method: 'tools/list' }, null), null);
@@ -226,9 +242,12 @@ test('re2SafePattern and engineSafeSchema drop Perl-only regexes (Canva lookahea
   assert.equal(re2SafePattern('a++'), false);
   assert.equal(re2SafePattern('a*+'), false);
   // Other Perl/ECMA forms Go's RE2 parser rejects must also drop the pattern from tool schemas.
-  for (const bad of ['(?P=name)', '(?#comment)a', '(?|a|b)', '\\Z', '\\G', '\\k<name>', '\\K', '\\C', '\\R', '\\X', '[a', 'a\\']) assert.equal(re2SafePattern(bad), false, bad);
+  for (const bad of ['(?P=name)', '(?#comment)a', '(?|a|b)', '\\Z', '\\G', '\\k<name>', '\\K', '\\C', '\\R', '\\X', '[a', 'a\\', '\\u0041', '\\u{1F600}', '\\e', '\\cA', '\\g', '\\o{17}']) assert.equal(re2SafePattern(bad), false, bad);
   assert.equal(re2SafePattern('(?P<word>[a-z]+)'), true);
   assert.equal(re2SafePattern('(?i:abc)'), true);
+  assert.equal(re2SafePattern('^\\p{L}+$'), true, 'a quantifier after a braced Unicode class is not possessive');
+  assert.equal(re2SafePattern('\\p{L}++'), false);
+  assert.equal(re2SafePattern('\\x{ZZ}+'), false);
   // Resend's RFC-style email pattern has `+` and `?` inside `[...]`: valid RE2 and must stay.
   const resendEmail = "^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$";
   assert.equal(re2SafePattern(resendEmail), true);
@@ -259,4 +278,20 @@ test('re2SafePattern and engineSafeSchema drop Perl-only regexes (Canva lookahea
   assert.deepEqual(safe.properties.pattern, { type: 'string', pattern: '^[a-z]+$' });
   assert.deepEqual(safe.properties.nullItems, { type: 'array', items: {} });
   assert.deepEqual(safe.patternProperties, { '^ok_': { type: 'array', items: {} } });
+});
+
+test('a connector hears once that its turn ended, also when a newer turn replaced it', async () => {
+  let closed = 0;
+  const heard = fake('heard');
+  const connect = heard.instance.connect;
+  heard.instance.connect = async (t) => {
+    t.onclose = () => closed++;
+    await connect(t);
+  };
+  registerEngineServers('closes', { browser: heard });
+  assert.equal(closed, 0);
+  registerEngineServers('closes', { browser: fake('newer') });
+  assert.equal(closed, 1);
+  dropEngineServers('closes');
+  assert.equal(closed, 1);
 });

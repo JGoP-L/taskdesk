@@ -23,6 +23,8 @@ export type InboxMessage = {
   at: number;
   text: string;
   to?: string;
+  /** Mail: the Cc header, when the mail has one (the search's cc: and New mail's suggestions). */
+  cc?: string;
   /** In a channel with sub-threads (Slack): the id of the message this one answers in its thread. */
   reply?: string;
   url?: string;
@@ -66,7 +68,7 @@ export type InboxThread = {
   pendingSend?: { text: string; at: number };
   unread?: boolean;
   snoozeUntil?: number;
-  /** When Taskdesk last changed it in the real mailbox (server/inbox.ts markMirrored). */
+  /** When Dreamshift last changed it in the real mailbox (server/inbox.ts markMirrored). */
   mirroredAt?: number;
   /** When the conversation was last brought back into the Inbox on purpose. */
   backAt?: number;
@@ -193,11 +195,12 @@ export const sortThreads = <T extends Pick<InboxThread, "lastAt" | "updatedAt" |
  *  (not Done) go first, then by when they were last touched: their newest message or the last change (`updatedAt`).
  *  An older mail the person opens from the mailbox's search is read in as Done with an old newest message; ranked by
  *  that message alone it was cut again in the same save once the Inbox was full, and the page said "This conversation
- *  is gone". */
-export function keptThreads<T extends Pick<InboxThread, "lastAt" | "updatedAt" | "messages" | "state">>(ts: T[], max: number): T[] {
+ *  is gone". Conversations a waiting send or reminder of the outbox needs (`needed`) are kept like open ones. */
+export function keptThreads<T extends Pick<InboxThread, "id" | "lastAt" | "updatedAt" | "messages" | "state">>(ts: T[], max: number, needed: Set<string> = new Set()): T[] {
   if (ts.length <= max) return sortThreads(ts);
   const touched = (t: T) => Math.max(lastAt(t), t.updatedAt ?? 0);
-  const ranked = [...ts].sort((a, b) => Number(a.state === "done") - Number(b.state === "done") || touched(b) - touched(a));
+  const done = (t: T) => Number(t.state === "done" && !needed.has(t.id));
+  const ranked = [...ts].sort((a, b) => done(a) - done(b) || touched(b) - touched(a));
   return sortThreads(ranked.slice(0, max));
 }
 
@@ -266,9 +269,10 @@ export function channelLogo(channel: string, connector?: string, account?: strin
 /** Up to two initials of a name or address ("Jane Weber" → JW, "support@example.com" → SU). */
 export function initials(name: string): string {
   const n = name.replace(/<.*?>/g, "").replace(/@.*/, "").replace(/[^\p{L}\p{N}\s._-]/gu, " ").trim();
-  const words = n.split(/[\s._-]+/).filter(Boolean);
+  // By characters, not UTF-16 units: a letter outside the basic plane (Deseret, Adlam, an astral CJK one) stays whole.
+  const words = n.split(/[\s._-]+/).filter(Boolean).map((w) => [...w]);
   if (!words.length) return "?";
-  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  if (words.length === 1) return words[0].slice(0, 2).join("").toUpperCase();
   return (words[0][0] + words[words.length - 1][0]).toUpperCase();
 }
 
@@ -390,7 +394,7 @@ export const STYLE_SECTIONS = [
 /** What the agent is told when a channel is added or its style is studied again (also shown to the person). */
 export function styleStudyPrompt(s: Pick<InboxSource, "id" | "channel" | "account" | "connector">, name: string): string {
   return [
-    `[Taskdesk Inbox: study ${name}'s writing style in ${channelName(s.channel)} (${s.account}${s.connector ? `, connector ${s.connector}` : ""}), channel id ${s.id}.]`,
+    `[Dreamshift Inbox: study ${name}'s writing style in ${channelName(s.channel)} (${s.account}${s.connector ? `, connector ${s.connector}` : ""}), channel id ${s.id}.]`,
     `Read ${name}'s own sent messages in exactly this channel and account: about 40 recent ones, to different people, written by ${name} (not forwarded, not automatic). Leave out messages written by an agent for ${name} where you can tell.`,
     `Then write the style profile in English, with these sections (short bullet points each, concrete, quote ${name}'s real words):`,
     ...STYLE_SECTIONS.map((x, i) => `${i + 1}. ${x}`),

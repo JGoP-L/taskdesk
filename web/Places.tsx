@@ -1,5 +1,5 @@
 // Places: where an agent runs. This computer, another machine over SSH (same account, connectors and logins), or Auto (⇧P).
-// A Taskdesk server is not a place: a computer joins it with its invite link (electron/connect.cjs, docs/deploy.md).
+// A Dreamshift server is not a place: a computer joins it with its invite link (electron/connect.cjs, docs/deploy.md).
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ariaKeys } from "./keys.ts";
 import { record } from './undo.ts';
@@ -20,10 +20,21 @@ const gb = (mb?: number) => (mb == null ? '?' : (mb / 1024).toFixed(1));
 
 export const AUTO = 'auto';
 
+/** A place's icon, the same as its kind on the Environments map (KIND_ICON there): SSH a console, a linked computer a
+ *  laptop, this computer a laptop off server mode, a server the server; Auto the sparkle of ⇧P. */
+export function placeIcon(p: Place | undefined | null): ReactNode {
+  if (!p) return <I.server />;
+  if (p.id === AUTO) return <I.sparkle />;
+  if (p.ssh) return <I.console />;
+  if (p.mac || (p.id === 'mac' && !isServerMode())) return <I.laptop />;
+  return <I.server />;
+}
+const PlaceIco = ({ p, ok }: { p: Place | undefined | null; ok: boolean }) => <span className={`place-ico${ok ? '' : ' bad'}`} aria-hidden>{placeIcon(p)}</span>;
+
 /** "Same account and connectors as this Mac · 11.2 of 15.6 GB free · 4 CPUs" */
 export function placeSub(p: Place): string {
   if (p.id === AUTO)
-    return isServerMode() ? t('Taskdesk picks per chat: this server when it has room, else another place') : t('Taskdesk picks per chat: this computer when it needs your screen, browser or local files, else another place');
+    return isServerMode() ? t('Dreamshift picks per chat: this server when it has room, else another place') : t('Dreamshift picks per chat: this computer when it needs your screen, browser or local files, else another place');
   const s = p.status;
   if (!s.ok) return s.error ?? t('Not reachable');
   const parts = [p.id === 'mac' ? t('Runs here') : p.mac ? t('Your computer: its files, apps, Chrome and agent setup') : t('Same account and connectors as {where}', { where: t(here()) }), t('{free} of {total} GB free', { free: gb(s.memAvailableMb), total: gb(s.memTotalMb) })];
@@ -75,7 +86,7 @@ export function PlacePicker({ places, current, onPick, onClose }: { places: Plac
       <div className="pick-list">
         {places.map((p, i) => (
           <button type="button" key={p.id} className={`pick-row place-row ${i === active ? 'on' : ''}`} onMouseEnter={() => setActive(i)} onClick={() => onPick(p.id)} aria-keyshortcuts={ariaKeys(i + 1)}>
-            {p.id === AUTO ? <span className="svc auto" /> : <span className={`svc ${p.status.ok ? '' : 'bad'}`} />}
+            <PlaceIco p={p} ok={p.id === AUTO || p.status.ok} />
             <span className="place-text">
               <span className="pick-name">{serverText(p.name)}</span>
               <span className="pick-path">{placeSub(p)}</span>
@@ -110,7 +121,7 @@ export function PlacesDialog({ task, onClose, onDone, title, startAdding = false
   };
   // A task runs on one place; Auto is for new tasks only.
   const places = task && all ? all.filter((p) => p.id !== AUTO) : all;
-  // Settings (no task): the server, then My devices: the Taskdesk network's devices and the computers and SSH machines that run
+  // Settings (no task): the server, then My devices: the Dreamshift network's devices and the computers and SSH machines that run
   // tasks, each machine once (devicegroups.ts). ⇧P for a task lists the places only.
   const grouped = !task;
   const [meshDevices, setMeshDevices] = useState<MeshDevice[]>([]);
@@ -293,7 +304,7 @@ export function PlacesDialog({ task, onClose, onDone, title, startAdding = false
                     data-tip={p ? `${placeSub(p)}${sub ? ` · ${sub}` : ''}${i >= 0 ? ` · ${i + 1}` : ''}` : (d?.ip ?? undefined)}
                   >
                     <div className="mrow-main">
-                      {p?.id === AUTO ? <span className="svc auto" /> : <span className={`svc ${ok ? '' : 'bad'}`} />}
+                      {p ? <PlaceIco p={p} ok={p.id === AUTO || ok} /> : <span className={`svc ${ok ? '' : 'bad'}`} />}
                       {/* The name; under it only what is wrong (not reachable, red) or since when a device is away. */}
                       <span className="icol-who">
                         <span className="mrow-name">{serverText(e.name)}</span>
@@ -363,7 +374,7 @@ export function PlacesDialog({ task, onClose, onDone, title, startAdding = false
                   <Input id={`${uid}-name`} autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={tr("Agent host")} spellCheck={false} />
                 </Label>
                 {!isServerMode() && (
-                  <p className="muted">{tr("A place is one more machine for agents. A Taskdesk server is not added here: connect to it with the invite link its setup gave you (File › Server › Add Server…).")}</p>
+                  <p className="muted">{tr("A place is one more machine for agents. A Dreamshift server is not added here: connect to it with the invite link its setup gave you (File › Server › Add Server…).")}</p>
                 )}
                 <Label htmlFor={`${uid}-ssh`}>
                   {tr("SSH host (alias from ~/.ssh/config or user@host)")}

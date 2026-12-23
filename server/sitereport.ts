@@ -1,9 +1,9 @@
-// Site reports to the Taskdesk team (docs/hard-sites.md): a person ticked "Report to Taskdesk" on a blocked-site card
+// Site reports to the Dreamshift team (docs/hard-sites.md): a person ticked "Report to Dreamshift" on a blocked-site card
 // (siteblock.ts) and picked an option there. Nothing leaves without that click, never an agent's call.
 //
 // What leaves (schema taskdesk.site-report/1): the site's registrable domain, the kind of block (whose bot check), the
-// exit it came through (the server's own address, a proxy or VPN, the residential IP), whether the site is on Taskdesk's list
-// already, the Taskdesk version, and `server`: an HMAC of the site with this install's own random key, so the receiver
+// exit it came through (the server's own address, a proxy or VPN, the residential IP), whether the site is on Dreamshift's list
+// already, the Dreamshift version, and `server`: an HMAC of the site with this install's own random key, so the receiver
 // counts different servers per site without being able to link one server's reports across sites. No address path,
 // page, account, name or IP of anyone (the receiver keeps no request addresses either: site-reports/README.md).
 //
@@ -16,6 +16,7 @@ import path from 'node:path';
 import { appVersion } from './bugreport.ts';
 import { hardSiteOf } from './hardsites.ts';
 import type { BlockExit, BlockHow } from './siteblock.ts';
+import { homeData } from './datahome.ts';
 
 export const SITE_SCHEMA = 'taskdesk.site-report/1';
 export const DEFAULT_SITE_REPORT_URL = 'https://site-reports.taskdesk.dev/v1/report';
@@ -37,7 +38,7 @@ export function siteReportUrl(env: NodeJS.ProcessEnv = process.env): string | nu
   return /^https:\/\//.test(v) || /^http:\/\/127\.0\.0\.1[:/]/.test(v) ? v : null;
 }
 
-const file = (env: NodeJS.ProcessEnv) => path.join(env.TASKDESK_DATA ?? path.join(process.env.HOME ?? '/tmp', '.taskdesk'), 'site-reports.json');
+const file = (env: NodeJS.ProcessEnv) => path.join(env.TASKDESK_DATA ?? homeData(env.HOME || env.USERPROFILE || undefined), 'site-reports.json');
 
 function load(env: NodeJS.ProcessEnv): State {
   try {
@@ -66,6 +67,9 @@ export function buildSiteReport(key: string, r: { site: string; how: BlockHow; e
 
 type Fetcher = (url: string, init: RequestInit) => Promise<{ status: number }>;
 
+/** One queued report: the time it was ticked and this install's id for its site. */
+const queuedId = (q: Queued) => `${q.at}|${q.report.server}`;
+
 /** Sends what waits; keeps what the receiver did not take (a 4xx other than 429 is dropped: it would never pass). */
 export async function flushSiteReports(env: NodeJS.ProcessEnv = process.env, fetcher: Fetcher = fetch as Fetcher, now = Date.now()): Promise<number> {
   const url = siteReportUrl(env);
@@ -91,7 +95,11 @@ export async function flushSiteReports(env: NodeJS.ProcessEnv = process.env, fet
       keep.push({ ...q, tries: q.tries + 1 });
     }
   }
-  save({ ...load(env), queue: keep }, env);
+  // A report ticked while this flush waited on the receiver was saved (queueSiteReport) after the queue was read here:
+  // it stays for the next flush instead of being written over.
+  const read = new Set(s.queue.map(queuedId));
+  const now2 = load(env);
+  save({ ...now2, queue: [...keep, ...now2.queue.filter((q) => !read.has(queuedId(q)))] }, env);
   return sent;
 }
 

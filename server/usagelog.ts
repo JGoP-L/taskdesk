@@ -1,7 +1,7 @@
-// Usage: where the Claude capacity goes. Every model call Taskdesk makes is one row in a daily ledger
+// Usage: where the Claude capacity goes. Every model call Dreamshift makes is one row in a daily ledger
 // (`<data>/usage/YYYY-MM-DD.jsonl`, UTC days): the turns of a task, scheduled workflow runs, subagents, the
-// orchestrator and Taskdesk's own small calls (router, summaries, titles). `scripts/usage-import.ts` fills earlier days
-// from the Claude Code transcripts (also sessions outside Taskdesk: kind "outside").
+// orchestrator and Dreamshift's own small calls (router, summaries, titles). `scripts/usage-import.ts` fills earlier days
+// from the Claude Code transcripts (also sessions outside Dreamshift: kind "outside").
 // Cost is the list price of the tokens (prices.ts: a list fetched from OpenRouter every 12 hours, for Claude and every
 // other model). For Claude accounts it measures how fast the limits fill, not money; "paid" is what the calls really
 // cost: the list price of the calls paid per use (OpenRouter, an API key, a custom endpoint). Each task gets a category (coding, ops, …) from a small model on OpenRouter, cached in
@@ -14,6 +14,7 @@ import path from 'node:path';
 import { DATA_DIR, getEvents, getTask, listTasks } from './store.ts';
 import { isClaude, priceFor, priceIn, priceList, type ModelPrice, type Price } from './prices.ts';
 import { wallOf } from '../web/wallclock.ts';
+import { firstJsonObject } from './modeljson.ts';
 
 export type UsageKind = 'task' | 'workflow' | 'subagent' | 'orchestrator' | 'taskdesk' | 'outside';
 export const KINDS: UsageKind[] = ['task', 'workflow', 'subagent', 'orchestrator', 'taskdesk', 'outside'];
@@ -23,7 +24,7 @@ export const KIND_LABEL: Record<UsageKind, string> = {
   subagent: 'Subagents',
   orchestrator: 'Orchestrator',
   taskdesk: 'Router, summaries',
-  outside: 'Outside Taskdesk',
+  outside: 'Outside Dreamshift',
 };
 
 export type Category = 'coding' | 'ops' | 'research' | 'assistant' | 'watch' | 'other';
@@ -38,7 +39,7 @@ export const CATEGORY_LABEL: Record<Category | 'unsorted', string> = {
   unsorted: 'Not sorted yet',
 };
 
-/** One API response. `task` or `s` (a session outside Taskdesk) says what it belongs to. */
+/** One API response. `task` or `s` (a session outside Dreamshift) says what it belongs to. */
 export type UsageRow = {
   t: number;
   p?: string;
@@ -57,7 +58,7 @@ export type UsageRow = {
   v?: string;
   /** Codex response id, scoped to its thread and turn, so a relay replay can skip a receipt already saved. */
   id?: string;
-  /** Taskdesk supplied an API key for this call. */
+  /** Dreamshift supplied an API key for this call. */
   metered?: true;
 };
 
@@ -73,6 +74,14 @@ export function tokensOfRow(r: LedgerRow): number {
 
 export const usageDir = () => path.join(DATA_DIR, 'usage');
 const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
+/** The day a report counts a call on: where the person is (`tz`), else the UTC day of the ledger's files. */
+export const usageDay = (t: number, tz?: string | null) => (tz ? new Date(wallOf(t, tz)).toISOString().slice(0, 10) : dayOf(t));
+/** The days from `from` to `to` (ms) as a report counts them, at least the last one. */
+function reportDayList(from: number, to: number, tz?: string | null): string[] {
+  const days: string[] = [];
+  for (let d = Date.parse(usageDay(from, tz)), last = Date.parse(usageDay(to, tz)); d <= last; d += 86_400_000) days.push(dayOf(d));
+  return days.length ? days : [usageDay(to, tz)];
+}
 
 // ---- cost ----
 
@@ -396,14 +405,8 @@ ${items.map((x) => JSON.stringify(x)).join('\n')}`;
 
 /** Reads the model's JSON answer: only known ids and categories count. */
 export function parseCategories(text: string, ids: string[]): Record<string, Category> {
-  const m = text.match(/\{[\s\S]*\}/);
-  if (!m) return {};
-  let o: Record<string, unknown>;
-  try {
-    o = JSON.parse(m[0]) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
+  const o = firstJsonObject(text, (j) => ids.some((id) => id in j));
+  if (!o) return {};
   const out: Record<string, Category> = {};
   for (const id of ids) {
     const c = String(o[id] ?? '').toLowerCase().trim() as Category;
@@ -431,7 +434,7 @@ async function classifyBatch(items: { id: string; title: string; folder: string;
   for (let attempt = 0; attempt < 2 && Object.keys(got).length < items.length; attempt++) {
     const res = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
-      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', 'x-title': 'Taskdesk' },
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', 'x-title': 'Dreamshift' },
       body: JSON.stringify({ model: CLASSIFIER_MODEL, reasoning: { effort: 'low' }, max_tokens: 4000, messages: [{ role: 'user', content: classifyPrompt(items) }] }),
       signal: AbortSignal.timeout(90_000),
     });
@@ -572,7 +575,7 @@ export function whyExpensive(a: Agg & { opus: number; kinds?: Partial<Record<Usa
  * The summary of `rows` (already the rows the person may see). `names`: person id → name; `title`: the title of a
  * task or outside session id.
  */
-export function summarize(rows: UsageRow[], o: { from: number; to: number; names?: (id: string) => string; title?: (id: string) => string | undefined; category?: (id: string) => Category | undefined; now?: number; zoneOf?: (person: string) => string | null | undefined }): UsageSummary {
+export function summarize(rows: UsageRow[], o: { from: number; to: number; names?: (id: string) => string; title?: (id: string) => string | undefined; category?: (id: string) => Category | undefined; now?: number; zoneOf?: (person: string) => string | null | undefined; /** the zone the days are counted in (the viewer's); none: UTC */ tz?: string | null }): UsageSummary {
   const total = blank();
   const people = new Map<string, Agg>();
   const kinds = new Map<string, Agg>();
@@ -612,7 +615,7 @@ export function summarize(rows: UsageRow[], o: { from: number; to: number; names
     if (cat === 'unsorted') unsorted += c;
     add(get(cats, cat), r, c);
     if (r.k !== 'orchestrator' && r.k !== 'taskdesk') add(get(ctx, CTX.find(([lim]) => ctxOf(r) < lim)![1]), r, c);
-    const d = dayOf(r.t);
+    const d = usageDay(r.t, o.tz);
     const dd = daily.get(d) ?? (daily.set(d, { cost: 0, paid: 0, byPerson: {} }), daily.get(d)!);
     dd.cost += c;
     dd.paid += pc;
@@ -690,13 +693,13 @@ export function titleOf(id: string): string | undefined {
     const t = getTask(id);
     if (t) return t.title;
   }
-  return categories()[id]?.title ?? (id.startsWith('s:') ? 'Claude Code session outside Taskdesk' : undefined);
+  return categories()[id]?.title ?? (id.startsWith('s:') ? 'Claude Code session outside Dreamshift' : undefined);
 }
 
 export const categoryOf = (id: string): Category | undefined => categories()[id]?.c;
 
 /** The category the summary shows for an id. Ids no classifier will ever sort count as "other": rows of a deleted
- *  task, and sessions outside Taskdesk. An existing task without a category stays "unsorted" (the classifier's job). */
+ *  task, and sessions outside Dreamshift. An existing task without a category stays "unsorted" (the classifier's job). */
 export const categoryFor = (id: string): Category | undefined =>
   categoryOf(id) ?? (id.startsWith('k:') || id.startsWith('s:') || !getTask(id) ? 'other' : undefined);
 
@@ -749,7 +752,7 @@ type UsageBreakdown = {
   work: number;
 };
 
-type FeeLike = { id?: string; vendor?: string; owner?: string; inPeriod: number };
+type FeeLike = { id?: string; ids?: string[]; vendor?: string; owner?: string; inPeriod: number };
 
 type CostSplitOptions = {
   from: number;
@@ -758,20 +761,25 @@ type CostSplitOptions = {
   label?: (kind: string) => string;
   names?: (id: string) => string;
   title?: (id: string) => string | undefined;
+  /** The zone the days are counted in (the viewer's); none: UTC. */
+  tz?: string | null;
 };
 
 type UsageLocation = { t: number; p?: string; task?: string; s?: string; k?: UsageKind };
 
 /** Each person's tokens, per day and in the period: the same in both breakdowns (tokens are not dollars). */
 type TokenTally = { perDay: Map<string, Record<string, number>>; perPerson: Map<string, number> };
-// Reuse the report's UTC dates across calls, token counts and fee allocations.
-function reportDays(days: string[]) {
-  const first = Date.parse(days[0]);
-  return (at: number) => days[Math.floor((at - first) / 86_400_000)];
+// Reuse the report's dates (in its zone) across calls, token counts and fee allocations.
+function reportDays(days: string[], tz?: string | null) {
+  const shown = new Set(days);
+  return (at: number) => {
+    const day = usageDay(at, tz);
+    return shown.has(day) ? day : '';
+  };
 }
 
-function tokenTally(days: string[]) {
-  const date = reportDays(days);
+function tokenTally(days: string[], tz?: string | null) {
+  const date = reportDays(days, tz);
   const t: TokenTally = { perDay: new Map(days.map((day) => [day, {} as Record<string, number>])), perPerson: new Map() };
   return {
     t,
@@ -787,7 +795,7 @@ function tokenTally(days: string[]) {
 
 /** Collect the same dollars in each breakdown. The task table shows the top 30 plus any unassigned subscription cost. */
 function breakdown(days: string[], o: CostSplitOptions, tokens: TokenTally) {
-  const date = reportDays(days);
+  const date = reportDays(days, o.tz);
   const daily = new Map(days.map((day) => [day, {} as Record<string, number>]));
   const dailyPeople = new Map(days.map((day) => [day, {} as Record<string, number>]));
   const people = new Map<string, number>();
@@ -795,9 +803,9 @@ function breakdown(days: string[], o: CostSplitOptions, tokens: TokenTally) {
   let work = 0;
   const unassigned = 'k:unassigned-plan';
   return {
-    add(row: UsageLocation, provider: string, cost: number, unassignedFee = false) {
+    add(row: UsageLocation, provider: string, cost: number, unassignedFee = false, dayKey?: string) {
       if (!cost) return;
-      const key = date(row.t);
+      const key = dayKey ?? date(row.t);
       const day = daily.get(key);
       if (!day) return;
       day[provider] = (day[provider] ?? 0) + cost;
@@ -849,10 +857,8 @@ export function costSplit(rows: UsageRow[], fees: FeeLike[], o: CostSplitOptions
   type P = { perUse: number; calls: number; value: number; paidRows: number; planRows: number };
   const prov = new Map<string, P>();
   const getP = (k: string) => prov.get(k) ?? (prov.set(k, { perUse: 0, calls: 0, value: 0, paidRows: 0, planRows: 0 }), prov.get(k)!);
-  const days: string[] = [];
-  for (let d = Date.parse(dayOf(o.from)); d <= o.to; d += 86_400_000) days.push(dayOf(d));
-  if (!days.length) days.push(dayOf(o.to));
-  const tally = tokenTally(days);
+  const days = reportDayList(o.from, o.to, o.tz);
+  const tally = tokenTally(days, o.tz);
   const list = breakdown(days, o, tally.t);
   const actual = breakdown(days, o, tally.t);
   type PlanUsage = { row: UsageLocation; value: number; tokens: number };
@@ -863,7 +869,11 @@ export function costSplit(rows: UsageRow[], fees: FeeLike[], o: CostSplitOptions
     else usage.set(key, [row]);
   };
   const groupOf = (kind: string, owner?: string) => JSON.stringify([kind, owner ?? null]);
-  const billedAccount = new Set(fees.map((fee) => fee.id));
+  const billedAccount = new Map<string, string>();
+  for (const fee of fees) {
+    if (!fee.id) continue;
+    for (const id of fee.ids ?? [fee.id]) billedAccount.set(id, fee.id);
+  }
   // Resolve aliases once per model. The long-context tier still depends on each call.
   const prices = new Map<string, ModelPrice | null>();
   const listPrices = priceList();
@@ -893,7 +903,7 @@ export function costSplit(rows: UsageRow[], fees: FeeLike[], o: CostSplitOptions
       actual.add(row, kind, cost);
     } else {
       p.planRows++;
-      const key = kind === 'claude' && row.a && billedAccount.has(row.a) ? row.a : groupOf(kind, row.p);
+      const key = (kind === 'claude' && row.a ? billedAccount.get(row.a) : undefined) ?? groupOf(kind, row.p);
       addUsage(key, { row, value: cost, tokens: row.i + row.o + row.cr + row.cw });
     }
   }
@@ -913,7 +923,7 @@ export function costSplit(rows: UsageRow[], fees: FeeLike[], o: CostSplitOptions
     const kind = VENDOR_KIND[fee.vendor ?? 'claude'] ?? fee.vendor ?? 'claude';
     const group = (kind === 'claude' && fee.id ? usage.get(fee.id) : undefined) ?? usage.get(groupOf(kind, fee.owner));
     if (!group?.length) {
-      for (const day of days) actual.add({ t: Date.parse(day), p: fee.owner }, kind, fee.inPeriod / days.length, true);
+      for (const day of days) actual.add({ t: Date.parse(day), p: fee.owner }, kind, fee.inPeriod / days.length, true, day);
       continue;
     }
     const value = group.reduce((sum, item) => sum + item.value, 0);

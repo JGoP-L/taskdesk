@@ -1,4 +1,4 @@
-// The result of a slash command that Taskdesk answers itself (web/slash.ts, run kind "output"): /context, /status,
+// The result of a slash command that Dreamshift answers itself (web/slash.ts, run kind "output"): /context, /status,
 // /usage (and /cost, /stats), /todos and /agents print their result into the chat, like Claude Code prints it under
 // the prompt. The text is plain monospace lines (a `slash` chat event, drawn as a block). Pure, tested in
 // slashout.test.ts; routes/tasks.ts gathers the data.
@@ -126,7 +126,7 @@ function usageText(d: SlashData, now: number): string {
     };
     if (!l.noFiveHour) line('Current session (5 h)', l.fiveHour);
     line('Current week', l.sevenDay);
-    if (!l.fiveHour && !l.sevenDay) out.push('No usage known yet for this account.');
+    if ((l.noFiveHour || !l.fiveHour) && !l.sevenDay) out.push('No usage known yet for this account.');
   } else {
     out.push('No plan limits reported for this provider yet.');
   }

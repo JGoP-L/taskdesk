@@ -97,6 +97,7 @@ test('own to-dos and groups: add, find a group by name, edit, remove a group', (
   assert.equal(todos.listTodos(null).todos.find((x) => x.id === t.id)?.group, undefined);
   todos.resetTodosCache();
   assert.equal(todos.listTodos(null).groups.length, 1, 'saved to the file');
+  assert.deepEqual([rules.cleanTodoFilter(p.id, todos.listTodos(null).groups), rules.cleanTodoFilter(g.id, todos.listTodos(null).groups)], ['all', g.id], 'a removed group shows All (#4844)');
 });
 
 test('the timer: a reminder that is due goes out once, with the group in the text', () => {
@@ -231,4 +232,9 @@ test('reminder titles have German for every step, also steps the editors do not 
   assert.equal(de(20160), 'To-do in 2 Wochen fällig');
   for (const s of rules.REMIND_STEPS) assert.ok(!/due/.test(de(s.min)), `${s.label}: ${de(s.min)}`);
   assert.equal(serverTextIn('en', todos.noteText('Pay rent', { key: 'k', at: 0, before: 2880 }).title), 'To-do due in 2 days');
+});
+
+test('cardTodoFields keeps a long card to-do text whole at 500 characters', () => {
+  const fields = todos.cardTodoFields(null, {}, { text: `${'x'.repeat(499)}\u{1F600}tail` });
+  assert.equal(fields.text, 'x'.repeat(499));
 });

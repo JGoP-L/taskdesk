@@ -2,7 +2,7 @@
 //
 // A Claude Code session gets its connectors as in-process SDK servers (mcpproxy.ts: the server browser, cua_mac, the
 // kit's connectors, the protected ones). Codex and agy run as their own processes and only take MCP servers they can
-// reach themselves, so Taskdesk serves the same SDK servers over HTTP at /mcp/<task>/<server> (index.ts, with the
+// reach themselves, so Dreamshift serves the same SDK servers over HTTP at /mcp/<task>/<server> (index.ts, with the
 // task's token). One registered set per task, replaced at every turn: every engine sees the same tools, and a task
 // keeps them when it switches provider.
 
@@ -31,10 +31,13 @@ class Link implements Transport {
   }
   async start() {}
   async close() {
+    if (this.closed) return;
     this.closed = true;
     this.finishConnecting();
-    for (const [, done] of this.waiting) done({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Taskdesk: the connector closed.' } });
+    for (const [, done] of this.waiting) done({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Dreamshift: the connector closed.' } });
     this.waiting.clear();
+    // The server's side ends too: mcpproxy.ts cancels the calls still running and lets go of the link.
+    this.onclose?.();
   }
   /** Answers from the server. */
   async send(m: JSONRPCMessage) {
@@ -47,7 +50,7 @@ class Link implements Transport {
   }
   async request(msg: Rpc): Promise<Answer> {
     await this.ready;
-    if (this.closed) return { jsonrpc: '2.0', id: msg.id ?? null, error: { code: -32000, message: 'Taskdesk: the connector closed.' } };
+    if (this.closed) return { jsonrpc: '2.0', id: msg.id ?? null, error: { code: -32000, message: 'Dreamshift: the connector closed.' } };
     const id = this.next++;
     const out = new Promise<Answer>((resolve) => this.waiting.set(id, resolve));
     this.onmessage?.({ jsonrpc: '2.0', id, method: msg.method ?? '', ...(msg.params ? { params: msg.params } : {}) } as JSONRPCMessage);
@@ -103,9 +106,9 @@ const CALLER_TOOLS = [
 ];
 
 /** The taskdesk tools' own handler (handleMcp in runner.ts), set at startup; enginemcp.ts does not import runner.ts. */
-let taskdeskHandler: ((taskId: string, msg: Rpc) => Promise<unknown>) | null = null;
-export function setTaskdeskHandler(h: (taskId: string, msg: Rpc) => Promise<unknown>) {
-  taskdeskHandler = h;
+let dreamshiftHandler: ((taskId: string, msg: Rpc) => Promise<unknown>) | null = null;
+export function setDreamshiftHandler(h: (taskId: string, msg: Rpc) => Promise<unknown>) {
+  dreamshiftHandler = h;
 }
 
 async function callerAnswer(taskId: string, msg: Rpc): Promise<Answer> {
@@ -120,7 +123,7 @@ async function callerAnswer(taskId: string, msg: Rpc): Promise<Answer> {
   const a = p.arguments ?? {};
   const links = sets.get(taskId);
   // The taskdesk tools too: agy may not show ask_user or report_done (it shows only a few tools per server).
-  const own = a.server === 'taskdesk' && taskdeskHandler ? { request: (m: Rpc) => taskdeskHandler!(taskId, m) as Promise<Answer> } : null;
+  const own = a.server === 'taskdesk' && dreamshiftHandler ? { request: (m: Rpc) => dreamshiftHandler!(taskId, m) as Promise<Answer> } : null;
   const link = own ?? (a.server ? links?.get(a.server) : undefined);
   if (!link) return text(`No connector "${a.server ?? ''}" here. This chat's connectors: ${['taskdesk', ...(links?.keys() ?? [])].join(', ')}.`, true);
   if (p.name === 'list_tools' || (p.name === 'call_tool' && !a.tool)) {
@@ -148,7 +151,7 @@ export async function handleEngineMcp(taskId: string, server: string, msg: Rpc):
   if (msg.id === undefined || msg.id === null) return null;
   if (server === CALLER && !sets.get(taskId)?.has(CALLER)) return callerAnswer(taskId, msg);
   const link = sets.get(taskId)?.get(server);
-  if (!link) return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Taskdesk: no connector "${server}" in this chat's turn.` } };
+  if (!link) return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Dreamshift: no connector "${server}" in this chat's turn.` } };
   return link.request(msg);
 }
 
@@ -168,8 +171,18 @@ export function re2SafePattern(pattern: string): boolean {
       const next = pattern[i + 1] ?? '';
       if (!next) return false;
       if (!inClass && next >= '1' && next <= '9') return false;
-      if ('ZGKkCRXhHN'.includes(next)) return false;
+      // ECMAScript/Perl letter escapes Go's RE2 has no meaning for (\u, \c, \e, \g, \o, ...) are refused.
+      if (/[A-Za-z]/.test(next) && !'abdfnrstvwzABDQSWpPEx'.includes(next)) return false;
       i++;
+      // A braced class or hex escape (`\p{L}`, `\x{1F600}`) ends in `}`, not a repetition: skip its braces so a
+      // quantifier right after (`\p{L}+`) is not taken for a possessive one.
+      if (!inClass && 'pPx'.includes(next) && pattern[i + 1] === '{') {
+        const close = pattern.indexOf('}', i + 2);
+        if (close < 0) return false;
+        const body = pattern.slice(i + 2, close);
+        if (!(next === 'x' ? /^[0-9A-Fa-f]{1,6}$/ : /^\^?\w+$/).test(body)) return false;
+        i = close;
+      }
       prev = '';
       classStart = false;
       continue;
@@ -231,12 +244,24 @@ export function engineSafeSchema(schema: unknown): unknown {
   return out;
 }
 
+/** Top-level MCP tool `inputSchema`: always a JSON Schema object (`type: "object"`), even when a connector sets
+ *  `inputSchema: null` or omits `type` on an empty `{}` parameterless tool. */
+function engineSafeToolInput(schema: unknown): Record<string, unknown> {
+  const safe = engineSafeSchema(schema);
+  if (!safe || typeof safe !== 'object' || Array.isArray(safe)) return { type: 'object', properties: {} };
+  const obj = safe as Record<string, unknown>;
+  if (!('type' in obj) && !('anyOf' in obj) && !('oneOf' in obj) && !('allOf' in obj) && !('$ref' in obj)) {
+    return { type: 'object', ...('properties' in obj ? {} : { properties: {} }), ...obj };
+  }
+  return obj;
+}
+
 /** A tools/list answer with every tool's schema made safe for the engines (engineSafeSchema); any other answer as is. */
 export function engineSafeAnswer<T>(msg: { method?: string } | null | undefined, answer: T): T {
   if (msg?.method !== 'tools/list' || !answer || typeof answer !== 'object') return answer;
   const result = (answer as { result?: { tools?: unknown } }).result;
   if (!result || !Array.isArray(result.tools)) return answer;
-  const tools = result.tools.map((t) => (t && typeof t === 'object' && 'inputSchema' in t ? { ...t, inputSchema: engineSafeSchema((t as { inputSchema: unknown }).inputSchema) } : t));
+  const tools = result.tools.map((t) => (t && typeof t === 'object' && 'inputSchema' in t ? { ...t, inputSchema: engineSafeToolInput((t as { inputSchema: unknown }).inputSchema) } : t));
   return { ...answer, result: { ...result, tools } };
 }
 

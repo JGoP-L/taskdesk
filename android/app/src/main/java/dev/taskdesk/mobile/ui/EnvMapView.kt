@@ -120,7 +120,7 @@ internal fun EnvMapView(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Glyphs.Shield, contentDescription = null, modifier = Modifier.size(IconSize.inline), tint = p.info)
-                        Text(tr("Taskdesk network"), color = p.info, style = MaterialTheme.typography.labelMedium)
+                        Text(tr("Dreamshift network"), color = p.info, style = MaterialTheme.typography.labelMedium)
                     }
                     for (pill in layout.pills) {
                         Text("SSH", Modifier.offset((pill.x - 15).dp, (pill.y - 9).dp).background(p.surface, shape).padding(horizontal = 4.dp),
@@ -218,4 +218,24 @@ internal fun EnvDeviceLabel(device: EnvMap.EnvDevice, inMap: Boolean = false, co
             Text(it, color = p.inkFaint, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
+}
+
+/** A place's icon, the same as its kind on the Environments map (web Places.tsx placeIcon): SSH a terminal, a linked
+ *  computer a laptop, this computer a laptop when it is no server, a server the server; Auto the sparkle. Red while the
+ *  place cannot be reached. `server`: the app talks to a server (the phone's usual case), so the "mac" place is it. */
+/** Whether the app talks to a shared server (`me.multiplayer`, like iOS Host.isServer); Store sets it with `me`. */
+internal object PlaceHost { var server by androidx.compose.runtime.mutableStateOf(true) }
+
+@Composable
+internal fun PlaceIcon(place: dev.taskdesk.mobile.api.Place?, modifier: Modifier = Modifier, server: Boolean = PlaceHost.server) {
+    val p = LocalPalette.current
+    val icon = when {
+        place == null -> Glyphs.Server
+        place.isAuto -> LineIcons.Sparkle
+        !place.ssh.isNullOrEmpty() -> Glyphs.Terminal
+        place.mac == true || (place.id == "mac" && !server) -> Glyphs.Laptop
+        else -> Glyphs.Server
+    }
+    val bad = place != null && !place.isAuto && place.status?.ok == false
+    Icon(icon, null, modifier.size(IconSize.inline), tint = if (bad) p.danger else p.inkMuted)
 }

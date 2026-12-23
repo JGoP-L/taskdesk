@@ -1,4 +1,4 @@
-// The model picker, built like T3 Code's (MIT; spec in docs) in Taskdesk's look: a bar of provider icons on top with ♥ Favorites, search over every
+// The model picker, built like T3 Code's (MIT; spec in docs) in Dreamshift's look: a bar of provider icons on top with ♥ Favorites, search over every
 // model, ⌘1–⌘9, "Show more", and, docked under the reply box or in New task, the Reasoning column for the picked model
 // and a bottom bar with Speed and Ultracode). One picker for every place that picks a model: the reply box's trigger
 // (ModelTrigger), New task, ⌘K › Model, ⇧A and the Models page. The options per model come from the service
@@ -457,6 +457,7 @@ function Footer({ options, traits, onSet }: { options: OptionDescriptor[]; trait
  *  the Reasoning column). A pick changes this task from the next message. */
 export function ModelTrigger({ task, align = 'end' }: { task: Task; align?: 'start' | 'end' }) {
   const tr = useT();
+  const failed = (e: unknown) => window.dispatchEvent(new CustomEvent('taskdesk:flash', { detail: tr('Could not change the model: {error}', { error: (e as Error).message }) }));
   const { models, providers, taskLabel, providerKind } = useModels();
   const [open, setOpen] = useState<false | 'models' | 'effort'>(false);
   // The popup opens above the whole reply box (its frame) at its edge, like T3's composer picker; elsewhere above the
@@ -533,14 +534,14 @@ export function ModelTrigger({ task, align = 'end' }: { task: Task; align?: 'sta
               current={current}
               traits={task.traits}
               autoMode={task.route?.mode}
-              onAutoMode={(m, was) => void api.setRouteMode(task.id, m, was).catch(() => {})}
+              onAutoMode={(m, was) => void api.setRouteMode(task.id, m, was).catch(failed)}
               onClose={() => setOpen(false)}
               onPick={(p, t) => {
-                if (p.provider !== (isAutoPick(current) ? current.provider : real.provider) || p.model !== current.model) void api.setModel(task.id, p.provider, p.model).catch(() => {});
+                if (p.provider !== (isAutoPick(current) ? current.provider : real.provider) || p.model !== current.model) void api.setModel(task.id, p.provider, p.model).catch(failed);
                 if (isAutoPick(p)) return;
-                if (t && JSON.stringify(t) !== JSON.stringify(task.traits ?? {})) void api.setTraits(task.id, t, task.traits ?? {}).catch(() => {});
+                if (t && JSON.stringify(t) !== JSON.stringify(task.traits ?? {})) void api.setTraits(task.id, t, task.traits ?? {}).catch(failed);
               }}
-              onTraits={(t) => void api.setTraits(task.id, t, task.traits ?? {}).catch(() => {})}
+              onTraits={(t) => void api.setTraits(task.id, t, task.traits ?? {}).catch(failed)}
             />
         </PopoverContent>
       </Popover>

@@ -3,7 +3,7 @@ import { Camera } from "./Camera.tsx";
 import { type Draft, type startFiles, openDraft, read, saveDraft, shownError, write } from './newdraft.ts';
 import { modKey } from './keys.ts';
 import { keptKey, RefChips, useAttachments } from './Attach.tsx';
-import { cutLine, dropRef, goneRefs, insertRef, plainRefs, promptFirstLine } from './imagerefs.ts';
+import { cutLine, dropRef, goneRefs, plainRefs, promptFirstLine } from './imagerefs.ts';
 import { type ReactElement, useEffect, useMemo, useRef, useState } from 'react';
 import { api, isViewOnly, onViewOnly, VIEW_ONLY, type GitInfo, type RouteMode, type SidebarProject, type Task, type VoiceMeta } from './api.ts';
 import { createModelFields, resolveSessionModel } from './defaultModel.ts';
@@ -16,7 +16,7 @@ import { DictationState, useDictationBox, useVoice, VoiceBar, VoiceError, VoiceL
 import { around, dictate, joinSaid, takeWorking } from './voicetext.ts';
 import type { Recording } from './voice.ts';
 import { folderName, tildify } from './md.tsx';
-import { PlacePicker, placeName, usePlaces } from './Places.tsx';
+import { PlacePicker, placeIcon, placeName, usePlaces } from './Places.tsx';
 import { myId } from './team.ts';
 import { FolderRefPicker } from './FolderRef.tsx';
 import { atTrigger, insertFolder } from './folderrefs.ts';
@@ -47,7 +47,7 @@ const incognitoOk = (provider: string) => providerCan(provider, 'incognito');
 
 type Folder = { path: string; recent: boolean };
 
-/** Folder "auto": Taskdesk picks the folder from the task, or makes a new one. */
+/** Folder "auto": Dreamshift picks the folder from the task, or makes a new one. */
 /** Event: put the cursor into the New task text field. */
 export const NEW_TASK_FOCUS = "taskdesk:new-task-focus";
 /** Event: open the Repeat picker on the New task screen (⌘K, the Scheduled page's New scheduled task). */
@@ -242,7 +242,7 @@ export function NewSession({ onCancel, onStart, waiting, voiceOutbox = [], disca
   const incognito = incognitoOn && canIncognito;
   const folder = !incognito && cwd !== AUTO_FOLDER ? cwd : undefined;
   const [localError, setLocalError] = useState<string | null>(null);
-  // Follows the live connection (api.ts setViewOnly), so an "Offline" refusal goes once Taskdesk is back.
+  // Follows the live connection (api.ts setViewOnly), so an "Offline" refusal goes once Dreamshift is back.
   const [viewOnly, setViewOnlyState] = useState(isViewOnly);
   useEffect(() => {
     setViewOnlyState(isViewOnly());
@@ -310,7 +310,6 @@ export function NewSession({ onCancel, onStart, waiting, voiceOutbox = [], disca
     textRef.current?.focus();
   };
 
-  // An image added puts "[image #n]" in at the cursor (or at the end), a removed one takes it out, as in the reply box.
   const prevPrompt = useRef(prompt);
   const files = useAttachments({
     // A drop puts the cursor in the box, so the person can type at once.
@@ -318,20 +317,8 @@ export function NewSession({ onCancel, onStart, waiting, voiceOutbox = [], disca
       window.focus();
       textRef.current?.focus();
     },
-    onImage: (n) => {
-      const ta = textRef.current;
-      const at = ta && document.activeElement === ta ? ta.selectionStart : null;
-      let caret = -1;
-      setPrompt((cur) => {
-        const r = insertRef(cur, at ?? cur.length, n);
-        caret = r.caret;
-        return r.text;
-      });
-      requestAnimationFrame(() => {
-        const el = textRef.current;
-        if (el && caret >= 0 && document.activeElement === el) el.setSelectionRange(caret, caret);
-      });
-    },
+    // The image shows as a tile; the text gets no label.
+    onImage: () => {},
     onImageRemoved: (n) => {
       // The labels after it move down by one: no deletion by hand, so the baseline moves with them.
       prevPrompt.current = dropRef(prevPrompt.current, n);
@@ -434,7 +421,7 @@ export function NewSession({ onCancel, onStart, waiting, voiceOutbox = [], disca
       onStart({
         ...start,
         voice: { id: 'local', seconds: take?.seconds ?? 0, state: 'pending', asText: true },
-        // With Taskdesk transcribing, the service waits for the text (voiceText); with Apple Speech here, the app does.
+        // With Dreamshift transcribing, the service waits for the text (voiceText); with Apple Speech here, the app does.
         create: async () => {
           const rec = await take.rec;
           if (rec) return api.create({ ...body, prompt: await compose(text), voice: rec, voiceText: true });
@@ -535,7 +522,6 @@ export function NewSession({ onCancel, onStart, waiting, voiceOutbox = [], disca
     >
       {files.overlay}
       <div className="drag-strip" />
-      <div className="ns-head">{mode === 'bot' ? tr('New bot') : incognito ? tr('Incognito chat') : project ? tr('New chat in {project}', { project }) : tr('New chat')}</div>
       <div className="ns-center">
         <div className="ns-stack">
           {canBot && (
@@ -800,7 +786,7 @@ export function NewSession({ onCancel, onStart, waiting, voiceOutbox = [], disca
                       returnFocus={false}
                       trigger={
                         <Button variant="ghost" size="sm" className={`pill ${picker === 'place' ? 'on' : ''} ${places.find((p) => p.id === placeId)?.status.ok === false ? 'bad' : ''}`} tip={tr('Where the agent runs · ⇧⌘P')}>
-                          <I.server />
+                          {placeIcon(places.find((p) => p.id === (placeId || 'mac')))}
                           <span className="pill-text">{placeName(places, placeId)}</span>
                           <span className="caret" />
                         </Button>

@@ -1,5 +1,5 @@
 // ⇧B. Server mode: the live view of the server browser (click, type, paste, address bar, tabs, "Fit" for the phone).
-// Mac mode: the Taskdesk Chrome profile: send one site's login to the server, share the profile with the server.
+// Mac mode: the Dreamshift Chrome profile: send one site's login to the server, share the profile with the server.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { I } from './icons.tsx';
 import { agoText } from './ago.ts';
@@ -177,7 +177,7 @@ export function ServerBrowser({
     setAgentCur((prev) => {
       const sx = typeof a.x === 'number' ? r.left - sr.left + (a.x / page.current.w) * r.width : prev?.sx ?? sr.width / 2;
       const sy = typeof a.y === 'number' ? r.top - sr.top + (a.y / page.current.h) * r.height : prev?.sy ?? sr.height / 2;
-      return { ...a, text: a.kind === 'text' ? (prev?.kind === 'text' && prev.text ? (prev.text + (a.text ?? '')).slice(-30) : a.text) : undefined, sx, sy, n: (prev?.n ?? 0) + (a.kind === 'press' ? 1 : 0) };
+      return { ...a, text: a.kind === 'text' ? (prev?.kind === 'text' && prev.text ? (prev.text + (a.text ?? '')).slice(-30).replace(/^[\uDC00-\uDFFF]/, '') : a.text) : undefined, sx, sy, n: (prev?.n ?? 0) + (a.kind === 'press' ? 1 : 0) };
     });
     if (agentTimer.current) clearTimeout(agentTimer.current);
     agentTimer.current = setTimeout(() => setAgentCur(null), 4000);
@@ -1327,7 +1327,7 @@ export function ServerBrowser({
       </div>
       <div className="bp-status">
         {error && framed ? <Notice tone="danger" inline as="span">{error}</Notice> : <span>{error ? tr('Not connected') : state && !state.running ? tr('The server browser is not running.') : state?.title || tr(status)}</span>}
-        <span className="hint">{tr(docked ? 'Click into the page to type.' : 'Click into the page first. Sign-ins stay in the server’s profile; never in Taskdesk.')}</span>
+        <span className="hint">{tr(docked ? 'Click into the page to type.' : 'Click into the page first. Sign-ins stay in the server’s profile; never in Dreamshift.')}</span>
       </div>
       {marking && <AreaSelect target={stage.current} onDone={shootArea} onCancel={() => setMarking(false)} />}
     </aside>
@@ -1357,6 +1357,8 @@ function LockIcon({ open }: { open: boolean }) {
 }
 type Pin = { id: number; task: string; url: string; selector: string; note: string; n: number };
 type Download = { id: string; name: string; url: string; task?: string; at: number; state: 'progress' | 'done' | 'canceled'; received: number; total: number; path?: string };
+/** "1 cookie" or "{n} cookies" (Send login to server: a site, its cookie names, the button). */
+const cookiesText = (n: number) => (n === 1 ? t('1 cookie') : t('{n} cookies', { n }));
 const pct = (d: Download) => (d.total > 0 ? `${Math.round((d.received / d.total) * 100)} %` : bytes(d.received));
 function bytes(n: number): string {
   return n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
@@ -1488,7 +1490,7 @@ function PickBox({ picked, stage, canSend, onCancel, onAdd }: { picked: Picked; 
   );
 }
 
-/** Mac: the Taskdesk Chrome profile, "Send login to server" and sharing it with the server's agents. */
+/** Mac: the Dreamshift Chrome profile, "Send login to server" and sharing it with the server's agents. */
 export function MacBrowserDialog({ onClose, onDone }: { onClose: () => void; onDone: (m: string) => void }) {
   const tr = useT();
   const [st, setSt] = useState<MacBrowserStatus | null>(null);
@@ -1560,7 +1562,7 @@ export function MacBrowserDialog({ onClose, onDone }: { onClose: () => void; onD
         </div>
         <div className="row">
           <Button size="sm" disabled={busy || !st} onClick={() => void run(async () => (await api.macBrowserOpen(), await load()))}>
-            {tr(st?.running ? 'Show the Taskdesk Chrome' : 'Open the Taskdesk Chrome')}
+            {tr(st?.running ? 'Show the Dreamshift Chrome' : 'Open the Dreamshift Chrome')}
           </Button>
           {st ? <span className="hint">{tr(st.running ? 'Running' : 'Not running')}</span> : <Skeleton className="set-skel-val" />}
         </div>
@@ -1572,7 +1574,7 @@ export function MacBrowserDialog({ onClose, onDone }: { onClose: () => void; onD
                 <Input id="mb-site" list="td-sites" value={site} placeholder="stripe.com" onChange={(e) => setSite(e.target.value.trim())} />
                 <datalist id="td-sites">
                   {sites.map((s) => (
-                    <option key={s.site} value={s.site}>{tr('{n} cookies', { n: s.cookies })}</option>
+                    <option key={s.site} value={s.site}>{cookiesText(s.cookies)}</option>
                   ))}
                 </datalist>
               </div>
@@ -1580,7 +1582,7 @@ export function MacBrowserDialog({ onClose, onDone }: { onClose: () => void; onD
             {blocked && <Notice tone="danger" inline>{blocked}</Notice>}
             {names && !blocked && (
               <div className="hint">
-                {names.length ? `${tr('{n} cookies', { n: names.length })}: ${names.map((n) => n.name).slice(0, 12).join(', ')}${names.length > 12 ? ', …' : ''}` : tr('No cookies for this site in the Taskdesk Chrome.')} {tr('Values are never shown or logged.')}
+                {names.length ? `${cookiesText(names.length)}: ${names.map((n) => n.name).slice(0, 12).join(', ')}${names.length > 12 ? ', …' : ''}` : tr('No cookies for this site in the Dreamshift Chrome.')} {tr('Values are never shown or logged.')}
               </div>
             )}
             <div className="row">
@@ -1590,17 +1592,19 @@ export function MacBrowserDialog({ onClose, onDone }: { onClose: () => void; onD
                 onClick={() =>
                   void run(async () => {
                     const r = await api.macBrowserSend(site);
-                    onDone(tr(r.check?.signedOut ? 'Sent {n} cookies for {site} to the server, but the site still shows a sign-in page there.' : 'Sent {n} cookies for {site} to the server.', { n: r.cookies, site: r.site }));
+                    onDone(r.cookies === 1
+                      ? tr(r.check?.signedOut ? 'Sent 1 cookie for {site} to the server, but the site still shows a sign-in page there.' : 'Sent 1 cookie for {site} to the server.', { site: r.site })
+                      : tr(r.check?.signedOut ? 'Sent {n} cookies for {site} to the server, but the site still shows a sign-in page there.' : 'Sent {n} cookies for {site} to the server.', { n: r.cookies, site: r.site }));
                   })
                 }
               >
-                {tr('Send login to server')}{names?.length ? ` (${tr('{n} cookies', { n: names.length })})` : ''}
+                {tr('Send login to server')}{names?.length ? ` (${cookiesText(names.length)})` : ''}
               </Button>
             </div>
           </>
         )}
         <h2>{tr('Share with the server’s agents')}</h2>
-        <p className="hint">{tr('Off by default. While on, agents on the server can use this Taskdesk Chrome on your computer (the computer must stay awake). It ends by itself after 2 hours.')}</p>
+        <p className="hint">{tr('Off by default. While on, agents on the server can use this Dreamshift Chrome on your computer (the computer must stay awake). It ends by itself after 2 hours.')}</p>
         <div className="fields">
           <div className="field">
             <Label htmlFor="mb-ssh">{tr('SSH to the server as')}</Label>

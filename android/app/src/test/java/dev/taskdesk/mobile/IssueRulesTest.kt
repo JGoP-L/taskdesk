@@ -272,7 +272,7 @@ class IssueRulesTest {
         // GET /api/issues with fields the app does not read (activity, ext, aliases).
         val text = """{"issues":[{"id":"a1","key":"TD-1","aliases":["I-1"],"text":"Ship","status":"progress","priority":2,"labels":["ui"],"group":"g1",
             "assignee":"agent","creator":"me","agentTask":"deadbeef","order":-1,"activity":[{"at":1,"by":"me","what":"made"}],"ext":{"linear":"LIN-1"},"at":5,"updatedAt":6}],
-            "groups":[{"id":"g1","name":"Taskdesk","color":"#2b6cb0","key":"TD","owner":"me","shared":true}],"labels":[{"name":"ui","color":"#8b5cf6"}],
+            "groups":[{"id":"g1","name":"Dreamshift","color":"#2b6cb0","key":"TD","owner":"me","shared":true}],"labels":[{"name":"ui","color":"#8b5cf6"}],
             "people":[{"id":"me","name":"You"}],"me":"me"}"""
         val l = json.decodeFromString(IssueList.serializer(), text)
         assertEquals("TD-1", l.issues[0].key)
@@ -295,5 +295,26 @@ class IssueRulesTest {
         assertTrue(l.issues.all(IssueRules::forPeople))
         val added = json.decodeFromString(Issue.serializer(), Demo.handle("/api/issues", "POST", """{"title":"New one","tidy":true}"""))
         assertEquals("I-1", added.key)
+    }
+
+    /** web/issues.cases.json `blockers`: waiting, ready and Won't do, the keys it waits for, loops and the picker's
+     *  choices, shared with the web (web/issues.test.ts) and the iPhone (IssueRulesTests). */
+    @Test fun sharedBlockerCases() {
+        val root = json.parseToJsonElement(javaClass.classLoader!!.getResource("issues.cases.json")!!.readText()).jsonObject
+        val c = root["blockers"]!!.jsonObject
+        fun strs(e: JsonElement) = e.jsonArray.map { it.jsonPrimitive.content }
+        val rows = c["rows"]!!.jsonArray.map { r ->
+            val o = r.jsonObject
+            Issue(id = o["id"]!!.jsonPrimitive.content, key = o["key"]!!.jsonPrimitive.content, status = o["status"]!!.jsonPrimitive.content,
+                blockedBy = o["blockedBy"]?.let { strs(it) })
+        }
+        val by = IssueRules.byId(rows)
+        for ((id, s) in c["state"]!!.jsonObject) assertEquals("state of $id", s.jsonPrimitive.content, IssueRules.blockState(by[id]!!, by).name.lowercase())
+        for ((id, keys) in c["waitsFor"]!!.jsonObject) assertEquals("waits for, $id", strs(keys), IssueRules.waitsFor(by[id]!!, by))
+        for ((id, keys) in c["canceled"]!!.jsonObject) assertEquals("won't do, $id", strs(keys), IssueRules.canceledBlockers(by[id]!!, by))
+        for (l in c["loops"]!!.jsonArray.map { it.jsonObject }) {
+            assertEquals("loop $l", l["loop"]!!.jsonPrimitive.boolean, IssueRules.makesLoop(l["id"]!!.jsonPrimitive.content, strs(l["set"]!!), by))
+        }
+        for ((id, ids) in c["choices"]!!.jsonObject) assertEquals("choices for $id", strs(ids), IssueRules.blockerChoices(by[id]!!, rows, by).map { it.id })
     }
 }

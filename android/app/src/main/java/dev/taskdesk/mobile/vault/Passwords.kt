@@ -31,8 +31,8 @@ import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-// Taskdesk's own password manager on the phone (docs/passwords.md, "On the phone"): the person's vaults on their
-// Taskdesk server (server/pwstore.ts), read over the phone listener (GET /api/vault/passwords, server/mobile.ts). Every
+// Dreamshift's own password manager on the phone (docs/passwords.md, "On the phone"): the person's vaults on their
+// Dreamshift server (server/pwstore.ts), read over the phone listener (GET /api/vault/passwords, server/mobile.ts). Every
 // secret field comes still sealed to its vault's key; the phone holds its own `keep` copy of each vault's key, sealed
 // to this phone's website-logins key in the Keystore (secure/Keys.kt LoginsKey). Opening a vault = the person's
 // fingerprint, face or screen lock, then that copy opens; the key stays in memory only (the Passwords page while it is
@@ -130,14 +130,14 @@ object PwKeys {
 
     fun parse(token: String): VaultKey {
         val t = token.trim()
-        require(t.startsWith("tdv_")) { tr("Not a Taskdesk vault key.") }
+        require(t.startsWith("tdv_")) { tr("Not a Dreamshift vault key.") }
         val o = json.parseToJsonElement(String(Base64.getUrlDecoder().decode(t.removePrefix("tdv_")))).jsonObject
-        val p = o["p"]?.jsonPrimitive?.content ?: error("Not a Taskdesk vault key.")
-        val v = o["v"]?.jsonPrimitive?.content ?: error("Not a Taskdesk vault key.")
-        var k = Base64.getUrlDecoder().decode(o["k"]?.jsonPrimitive?.content ?: error("Not a Taskdesk vault key."))
+        val p = o["p"]?.jsonPrimitive?.content ?: error("Not a Dreamshift vault key.")
+        val v = o["v"]?.jsonPrimitive?.content ?: error("Not a Dreamshift vault key.")
+        var k = Base64.getUrlDecoder().decode(o["k"]?.jsonPrimitive?.content ?: error("Not a Dreamshift vault key."))
         // Keys made before pwstore.ts padded them may have lost a leading zero byte.
         if (k.size in 28..31) k = ByteArray(32 - k.size) + k
-        require(k.size == 32) { tr("Not a Taskdesk vault key.") }
+        require(k.size == 32) { tr("Not a Dreamshift vault key.") }
         return VaultKey(p, v, t, k)
     }
 
@@ -627,7 +627,10 @@ object PwEdit {
             put("vault", vault); put("id", id); put("title", title.trim()); put("fields", fields)
             val u = url.trim()
             // A passkey keeps its site (the relying party): only its title, notes and folder change here.
-            if ((item?.kind ?: kind) != "passkey" && (item?.urls?.firstOrNull() ?: "") != u) put("urls", if (u.isEmpty()) emptyList<String>() else listOf(u))
+            if ((item?.kind ?: kind) != "passkey" && (item?.urls?.firstOrNull() ?: "") != u) {
+                val rest = item?.urls?.drop(1)?.filter { it != u }.orEmpty()
+                put("urls", if (u.isEmpty()) rest else listOf(u) + rest)
+            }
             if (item == null) put("kind", kind)
             folder?.trim()?.let { f -> if (f != (item?.folder ?: "")) put("folder", f) }
             // The list shows a card by its last four digits and expiry without opening it (pwstore.ts putSealedItem).
@@ -754,7 +757,7 @@ object PwSave {
 
 /**
  * A verification code to keep (docs/passwords.md "Verification codes"): an otpauth://totp/<issuer>:<account>?secret=…
- * link from a site's QR code or a tapped link. Taskdesk keeps the whole link as the login's `otp` field, sealed here to
+ * link from a site's QR code or a tapped link. Dreamshift keeps the whole link as the login's `otp` field, sealed here to
  * the vault's key, and fills the code like a password (FillActivity). Plain rules, tested in PasswordsTest; the
  * iPhone's are PwOtpLink in PasswordShared.swift.
  */

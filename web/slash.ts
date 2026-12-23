@@ -1,9 +1,10 @@
 // Slash commands in the reply box, like Claude Code's: "/" opens a list of commands. Claude Code's own commands that
-// have a Taskdesk button run that (the model picker for /model, Rewind for /rewind, …); every other command, the
+// have a Dreamshift button run that (the model picker for /model, Rewind for /rewind, …); every other command, the
 // project's and the person's own commands and skills included, goes to the agent as the message, where Claude Code
 // runs it. The list comes from the task's session (`Task.commands`, Claude Code's supportedCommands, kept by
 // server/runner.ts); before a session has one, the built-in list below. Pure, tested in slash.test.ts; shared with
 // the server (`shownCommands`).
+import { clip } from "./imagerefs.ts";
 
 /** One command as Claude Code describes it (the SDK's SlashCommand). */
 export type SessionCommand = { name: string; description: string; argumentHint?: string; aliases?: string[]; builtin?: boolean };
@@ -14,7 +15,7 @@ export type SlashRun = { kind: "command"; id: string } | { kind: "clear" } | { k
 
 export type Slash = { name: string; description: string; argumentHint?: string; aliases?: string[]; run: SlashRun; own?: boolean };
 
-/** Claude Code's commands that are a button in Taskdesk. With arguments, /compact goes to the agent (custom instructions). */
+/** Claude Code's commands that are a button in Dreamshift. With arguments, /compact goes to the agent (custom instructions). */
 const MAPPED: Record<string, { run: SlashRun; description: string; aliases?: string[] }> = {
   compact: { run: { kind: "command", id: "compact" }, description: "Compact the conversation; add instructions to say what to keep" }, // i18n-ignore: English kept (search, server); SlashMenu shows it translated
   model: { run: { kind: "command", id: "model" }, description: "Pick the model of this chat" }, // i18n-ignore: English kept (search, server); SlashMenu shows it translated
@@ -58,8 +59,8 @@ export function shownCommands(list: SessionCommand[], terminal: string[] = []): 
     seen.add(name);
     out.push({
       name,
-      description: String(c.description ?? "").slice(0, 200),
-      ...(c.argumentHint ? { argumentHint: String(c.argumentHint).slice(0, 80) } : {}),
+      description: clip(String(c.description ?? ""), 200),
+      ...(c.argumentHint ? { argumentHint: clip(String(c.argumentHint), 80) } : {}),
       ...(c.aliases?.length ? { aliases: c.aliases.map(String) } : {}),
       ...(c.builtin ? { builtin: true } : {}),
     });
@@ -67,7 +68,7 @@ export function shownCommands(list: SessionCommand[], terminal: string[] = []): 
   return out;
 }
 
-/** Every command for the menu: Taskdesk's buttons first, then the session's (or the defaults), A–Z within each. */
+/** Every command for the menu: Dreamshift's buttons first, then the session's (or the defaults), A–Z within each. */
 export function slashList(session: SessionCommand[] | null | undefined): Slash[] {
   const out: Slash[] = [];
   const names = new Set<string>();
@@ -85,7 +86,7 @@ export function slashList(session: SessionCommand[] | null | undefined): Slash[]
 
 /** The command name being typed: the reply box holds only "/" and a name so far (no space yet), else null. */
 export function slashQuery(draft: string): string | null {
-  const m = /^\/([\w:.-]*)$/.exec(draft);
+  const m = /^\/([\p{L}\p{M}\p{N}_:.-]*)$/u.exec(draft);
   return m ? m[1] : null;
 }
 
@@ -111,11 +112,12 @@ export function matchSlash(query: string, list: Slash[]): Slash[] {
 
 /** A message that is a command: "/name args". */
 export function parseSlash(text: string): { name: string; args: string } | null {
-  const m = /^\/([\w:.-]+)(?:[ \t]+([\s\S]*))?$/.exec(text.trim());
+  // A trailing " (MCP)" is part of an MCP prompt's command name (the SDK's note).
+  const m = /^\/([\p{L}\p{M}\p{N}_:.-]+(?: \(MCP\))?)(?:[ \t]+([\s\S]*))?$/u.exec(text.trim());
   return m ? { name: m[1], args: (m[2] ?? "").trim() } : null;
 }
 
-/** What sending `text` does: a Taskdesk action (with its command), or null (it goes to the agent as typed). */
+/** What sending `text` does: a Dreamshift action (with its command), or null (it goes to the agent as typed). */
 export function slashAction(text: string, list: Slash[]): { slash: Slash; args: string } | null {
   const p = parseSlash(text);
   if (!p) return null;
@@ -127,7 +129,7 @@ export function slashAction(text: string, list: Slash[]): { slash: Slash; args: 
   return { slash, args: p.args };
 }
 
-/** Is this message a command of the session's Claude Code (so Taskdesk adds nothing in front of it or after it)?
+/** Is this message a command of the session's Claude Code (so Dreamshift adds nothing in front of it or after it)?
  *  Only a name the session knows: "/tmp is full" stays a message. */
 export function isAgentCommand(text: string, session: SessionCommand[] | null | undefined): boolean {
   const p = parseSlash(text);

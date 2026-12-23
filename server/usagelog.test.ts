@@ -136,7 +136,7 @@ test('summary: shares per person, kind and category, top items with a reason, bi
   assert.equal(s.total.calls, 4);
   assert.deepEqual(s.people.map((p) => p.id).sort(), ['alice', 'bob']);
   assert.ok(Math.abs(s.people.reduce((a, p) => a + p.share, 0) - 1) < 1e-9);
-  assert.equal(s.kinds.find((k) => k.id === 'outside')?.label, 'Outside Taskdesk');
+  assert.equal(s.kinds.find((k) => k.id === 'outside')?.label, 'Outside Dreamshift');
   assert.ok(s.categories.find((c) => c.id === 'coding')!.share > 0.4);
   assert.ok(s.categories.some((c) => c.id === 'unsorted'));
   assert.equal(s.top[0].title, 'Build it');
@@ -180,6 +180,38 @@ test('the night share is 00:00-07:00 where each person is, when their zone is kn
   assert.equal(s.stats.night, 0);
   const lagosNight = u.summarize([{ ...rows[0], t: Date.parse('2026-12-14T02:00:00Z') }], { from: t - 86_400_000, to: t + 1000, now: t + 1000, zoneOf: (p) => zones[p] });
   assert.equal(lagosNight.stats.night, 1, '03:00 in Lagos');
+});
+
+test("a call counts on the viewer's own day: 02:00 in India is the 21st, not the UTC 20th", () => {
+  const t = Date.parse('2026-12-20T20:30:00Z'); // 02:00 on the 21st in India
+  const rows: import('./usagelog.ts').UsageRow[] = [{ t, p: 'ada', task: 'aaaaaaaa', k: 'task', m: 'claude-opus-5-5', i: 0, o: 1e6, cr: 0, cw: 0 }];
+  const o = { from: t - 86_400_000, to: t + 1000, now: t + 1000 };
+  const on = (days: { day: string; cost: number }[]) => days.filter((d) => d.cost > 0).map((d) => d.day);
+  assert.deepEqual(on(u.summarize(rows, { ...o, tz: 'Asia/Kolkata' }).daily), ['2026-12-21']);
+  assert.deepEqual(on(u.costSplit(rows, [], { ...o, tz: 'Asia/Kolkata' }).perDay), ['2026-12-21']);
+  assert.deepEqual(on(u.costSplit(rows, [], { ...o, tz: 'America/New_York' }).perDay), ['2026-12-20'], '15:30 the day before');
+  assert.deepEqual(on(u.summarize(rows, o).daily), ['2026-12-20'], 'without a zone: the UTC day, as before');
+});
+
+test('costSplit keeps unassigned subscription fees on every report day across time zones', () => {
+  const from = Date.parse('2026-12-19T08:00:00Z'); // 2026-12-19 00:00 in America/Los_Angeles
+  const to = Date.parse('2026-12-20T08:00:00Z');   // 2026-12-20 00:00 in America/Los_Angeles
+  const west = u.costSplit([], [{ id: 'claude', vendor: 'claude', inPeriod: 100 }], { from, to, tz: 'America/Los_Angeles' });
+  assert.equal(west.actual.work, 100);
+  assert.deepEqual(west.actual.perDay.map((d) => [d.day, d.cost]), [
+    ['2026-12-19', 50],
+    ['2026-12-20', 50],
+  ]);
+  const east = u.costSplit([], [{ id: 'claude', vendor: 'claude', inPeriod: 100 }], {
+    from: Date.parse('2026-12-18T10:00:00Z'), // 2026-12-19 00:00 in Pacific/Kiritimati (+14:00)
+    to: Date.parse('2026-12-19T10:00:00Z'),   // 2026-12-20 00:00 in Pacific/Kiritimati (+14:00)
+    tz: 'Pacific/Kiritimati',
+  });
+  assert.equal(east.actual.work, 100);
+  assert.deepEqual(east.actual.perDay.map((d) => [d.day, d.cost]), [
+    ['2026-12-19', 50],
+    ['2026-12-20', 50],
+  ]);
 });
 
 test('actually paid: calls paid per use at their list price; Claude accounts and local models cost nothing', async () => {
@@ -248,7 +280,7 @@ test('what you pay, split: per provider; the work per day, person and task (plan
     const unused = u.costSplit([], [{ vendor: 'openai', inPeriod: 0 }], { from: t - 3 * 86_400_000, to: t });
     assert.deepEqual(unused.providers.map((p) => [p.kind, p.paidAs, p.cost]), [['codex', 'subscription', 0]]);
     assert.equal(unused.perDay.length, 4);
-    // Codex with an API key Taskdesk supplied and a plan: both.
+    // Codex with an API key Dreamshift supplied and a plan: both.
     const mixed = u.costSplit([{ t, k: 'task', m: 'gpt-x', v: 'codex', metered: true, i: 0, o: 0, cr: 0, cw: 0 }], [{ vendor: 'openai', inPeriod: 5 }], { from: t - 1000, to: t });
     assert.equal(mixed.providers[0].paidAs, 'mixed');
     assert.equal(u.providerOfRow({ m: 'claude-opus-5-5' }), 'claude');
@@ -400,4 +432,8 @@ test('cold Bots usage yields between days and picks up changes during the read',
   fs.appendFileSync(file(day), row(day + 1));
   await warming;
   assert.deepEqual(u.loadLedgerRows(day, next).map((r) => r.t), [day, day + 1, next]);
+});
+
+test('the classifier answer: a brace in prose around the JSON still reads it', () => {
+  assert.deepEqual(u.parseCategories('Grouped by {kind}:\n{"aaaaaaaa": "coding"}', ['aaaaaaaa']), { aaaaaaaa: 'coding' });
 });

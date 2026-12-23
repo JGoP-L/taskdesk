@@ -16,7 +16,7 @@ import type { LiveView as LiveViewT, ServerBrowser as ServerBrowserT } from './b
 // A throwaway data folder before anything reads it (people.json decides single-user or multiplayer).
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'td-browser-test-'));
 process.env.TASKDESK_DATA = path.join(TMP, 'data');
-const { LiveView, ServerBrowser, claimTab, onHandBack, findChrome, importLogin, navUrl, startEndpoint, desktopUA, profileNames, personProfiles, migrateDefaultProfile, ownedProfile, browserFor, activeProfileNames } = await import('./browser.ts');
+const { LiveView, ServerBrowser, claimTab, onHandBack, findChrome, importLogin, navUrl, startEndpoint, desktopUA, webglArgs, hasGpu, profileNames, personProfiles, migrateDefaultProfile, ownedProfile, browserFor, activeProfileNames } = await import('./browser.ts');
 const { reloadPeople, isMultiplayer, PEOPLE_FILE } = await import('./people.ts');
 
 const BIN = findChrome();
@@ -73,6 +73,24 @@ test('address bar: http(s) only', () => {
   assert.match(desktopUA(150), /Chrome\/150\.0\.0\.0 Safari/);
   assert.doesNotMatch(desktopUA(150), /Headless/);
   assert.deepEqual(profileNames({ TASKDESK_BROWSER_PROFILES: 'default, Work examplecorp ../x' }), ['default', 'work', 'examplecorp']);
+});
+
+test('WebGL without a GPU: SwiftShader on a Linux host with no render node only (#5328)', () => {
+  const sw = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+  assert.deepEqual(webglArgs('linux', false), sw);
+  assert.deepEqual(webglArgs('linux', true), []);
+  assert.deepEqual(webglArgs('darwin', false), []);
+  const dri = fs.mkdtempSync(path.join(TMP, 'dri-'));
+  assert.equal(hasGpu(path.join(TMP, 'no-such-dir')), false);
+  assert.equal(hasGpu(dri), false);
+  fs.writeFileSync(path.join(dri, 'card0'), '');
+  assert.equal(hasGpu(dri), false);
+  fs.writeFileSync(path.join(dri, 'renderD128'), '');
+  assert.equal(hasGpu(dri), true);
+  // ServerBrowser.args() carries them on this host, as webglArgs() says.
+  const args = new ServerBrowser({ name: 'default', bin: path.join(TMP, 'no-chrome'), dir: path.join(TMP, 'args-profile') }).args();
+  for (const a of sw) assert.equal(args.includes(a), webglArgs().includes(a), a);
+  assert.equal(args.at(-1), 'about:blank');
 });
 
 const person = (id: string, admin: boolean) => ({
@@ -299,7 +317,7 @@ test("the server browser: an agent can attach to no extension's worker or page, 
   const { LIVE_VIDEO_DIR } = await import('./livevideo.ts');
   const own = await m.caller();
   const { id } = await own.cdp.call<{ id: string }>('Extensions.loadUnpacked', { path: LIVE_VIDEO_DIR });
-  // One of its pages open as a tab too (only Taskdesk may open it).
+  // One of its pages open as a tab too (only Dreamshift may open it).
   const { targetId: extTab } = await own.cdp.call<{ targetId: string }>('Target.createTarget', { url: `chrome-extension://${id}/offscreen.html`, background: true });
   const ep = await startEndpoint('default', () => browser!.mux, TMP, null);
   const agent = await cdpClient(`ws://127.0.0.1:${ep.port}/devtools/browser/${ep.token}`);
@@ -979,9 +997,11 @@ test('isolated context: the task\'s tab there shows by its address, as pictures 
   assert.ok(await until(() => v.got.slice(before).some((x) => x.t === 'rtc-end')), `no rtc-end for a tab that cannot be video: ${JSON.stringify(v.got.slice(before).filter((x) => x.t !== 'frame'))}`);
   assert.ok(!v.got.slice(before).some((x) => x.t === 'rtc' && x.sdp), 'a video offer for another tab');
   // The pictures are of the red tab (the old code captured the active default-context tab: blue).
+  // Decoded with createImageBitmap, not Image.decode(): blue is a background tab here, and Chrome answers decode() only
+  // with the page's next drawn frame, which a background tab may never draw (Runtime.evaluate then timed out).
   const pixel = async (jpeg: string) => {
     const r = await probe.cdp.call<{ result: { value: number[] } }>('Runtime.evaluate', {
-      expression: `(async () => { const i = new Image(); i.src = 'data:image/jpeg;base64,${jpeg}'; await i.decode(); const c = new OffscreenCanvas(i.width, i.height); const x = c.getContext('2d'); x.drawImage(i, 0, 0); return [...x.getImageData(i.width >> 1, i.height >> 1, 1, 1).data]; })()`,
+      expression: `(async () => { const i = await createImageBitmap(await (await fetch('data:image/jpeg;base64,${jpeg}')).blob()); const c = new OffscreenCanvas(i.width, i.height); const x = c.getContext('2d'); x.drawImage(i, 0, 0); return [...x.getImageData(i.width >> 1, i.height >> 1, 1, 1).data]; })()`,
       awaitPromise: true,
       returnByValue: true,
     }, sess);
@@ -1016,6 +1036,34 @@ test('live video after a service restart: a new connection to the kept Chrome st
   } finally {
     await c0.cdp.call('Target.closeTarget', { targetId }).catch(() => {});
     c0.client.close();
+  }
+});
+
+test("live video: an agent's auto-attach does not keep the extension's service worker from starting", { skip }, async () => {
+  const m = await start();
+  const { LiveVideo } = await import('./livevideo.ts');
+  const c = await m.caller();
+  const { targetId } = await c.cdp.call<{ targetId: string }>('Target.createTarget', { url: pageUrl, background: true });
+  // An agent's client (chrome-devtools-mcp, Puppeteer) auto-attaches to every new target and waits for a debugger.
+  c.cdp.on('event', (method: string, params: any) => {
+    if (method !== 'Target.attachedToTarget' || !params?.waitingForDebugger) return;
+    if (String(params.targetInfo?.url ?? '').startsWith('chrome-extension://')) {
+      // What the mux does with an agent's auto-attach to an extension target: detach it at once (and let it run).
+      void c.cdp.call('Target.detachFromTarget', { sessionId: params.sessionId }).catch(() => {});
+    } else {
+      // The agent's own client resumes the targets it manages.
+      void c.cdp.call('Runtime.runIfWaitingForDebugger', {}, params.sessionId).catch(() => {});
+    }
+  });
+  await c.cdp.call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+  try {
+    // Threw "The live video extension did not load.": the paused worker never ran sw.js.
+    const lv = new LiveVideo(() => c.cdp);
+    await lv.show(targetId, pageUrl, 800, 600);
+  } finally {
+    await c.cdp.call('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
+    await c.cdp.call('Target.closeTarget', { targetId }).catch(() => {});
+    c.client.close();
   }
 });
 
@@ -1130,7 +1178,7 @@ test('live view touch drag: a screenshot clearing inputK mid-drag does not re-pr
         }
         return {};
       }
-      if (method === 'Runtime.evaluate' && typeof params?.expression === 'string' && params.expression.includes('window.__taskdeskT;')) {
+      if (method === 'Runtime.evaluate' && typeof params?.expression === 'string' && params.expression.includes('window.__dreamshiftT;')) {
         return { result: { value: lastProbe } };
       }
       return {};

@@ -7,7 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-/** The most UTF-8 bytes of a name: a folder entry may have 255 (macOS, Linux), and freePath may add " (999)". */
+/** The most UTF-8 bytes of a name: a folder entry may have 255 (macOS, Linux), and freePath may add a numeric suffix. */
 const MAX_BYTES = 200;
 
 /** The longest start of `s` (whole letters, never half an emoji) that fits `bytes` UTF-8 bytes. */
@@ -44,9 +44,12 @@ function freePath(dir, name, exists = fs.existsSync) {
   const ext = path.extname(file);
   const stem = ext ? file.slice(0, -ext.length) : file;
   let p = path.join(dir, file);
-  for (let n = 2; exists(p) && n < 1000; n++) p = path.join(dir, `${stem} (${n})${ext}`);
+  for (let n = 2; exists(p); n++) p = path.join(dir, `${stem} (${n})${ext}`);
   return p;
 }
+
+/** Paths of downloads still running in any session of the app: all sessions save into the one Downloads folder. */
+const running = new Set();
 
 /**
  * Handles every download of `ses`. `dir()` is the Downloads folder; `tell(contents, info)` reaches the page that
@@ -54,7 +57,6 @@ function freePath(dir, name, exists = fs.existsSync) {
  * count as taken too, so two quick downloads of the same name do not write into one file.
  */
 function attach(ses, { dir, tell, exists = fs.existsSync }) {
-  const running = new Set();
   ses.on('will-download', (_e, item, contents) => {
     const p = freePath(dir(), item.getFilename(), (x) => running.has(x) || exists(x));
     running.add(p);

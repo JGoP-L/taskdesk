@@ -1,10 +1,11 @@
 // The demo page (demo.html): the real app with the sample tasks of web/demo.json, answered in the page
-// (web/demomode.ts), so Taskdesk can be tried without a server of one's own; nothing leaves the device. The desktop
+// (web/demomode.ts), so Dreamshift can be tried without a server of one's own; nothing leaves the device. The desktop
 // app's start page opens it ("Try the demo", D; electron/connect.cjs, the welcome tour's first screen in
 // web/ServerWizard.tsx). "Leave the demo" (⇧⌘L) goes back: in the desktop app to its start page
 // (taskdesk-demo://leave, electron/main.cjs), in a browser to the page it came from.
 // With ?practice=1 it is the welcome tour's practice (web/Practice.tsx loads it in a frame): the coach card
 // introduces the app (web/PracticeCoach.tsx) and leaving skips the practice.
+import './desktopbridge.ts';
 import { installDemo } from './demomode.ts';
 import { DEMO_LEAVE_URL, LEAVE_DEMO_EVENT, leaveKey } from './demolink.ts';
 import { t } from './i18n.ts';

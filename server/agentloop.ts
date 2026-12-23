@@ -1,4 +1,4 @@
-// Taskdesk's own agent loop (engine `loop`, engines.ts): a coding agent in this process, without Claude Code. It talks
+// Dreamshift's own agent loop (engine `loop`, engines.ts): a coding agent in this process, without Claude Code. It talks
 // to any OpenAI-compatible chat completions API with tools (OpenRouter, Ollama, LM Studio, a gateway), streamed, and
 // runs the tools itself: the built-in ones below (Bash, Read, Write, Edit, Glob, Grep) and the ones the runner hands in
 // (the taskdesk tools and the task's connectors, the same MCP servers Codex and Antigravity reach at /mcp/<task>).
@@ -6,12 +6,18 @@
 // One turn = model call, tool calls, model call, … until the model answers without a tool call. The conversation is a
 // JSON file per session (`sessionFile`), saved after every step: a turn a restart cut off goes on from the last step
 // (tool calls without a result get one that says so). Near the model's context window the older part is summarized
-// (compaction). Pure of Taskdesk's state: the runner (runLoopTurn in runner.ts) maps the callbacks to chat rows, usage
+// (compaction). Pure of Dreamshift's state: the runner (runLoopTurn in runner.ts) maps the callbacks to chat rows, usage
 // rows and the task. Design: docs/maintainers/agent-loop.md. Tests: agentloop.test.ts.
 import { isUtf8 } from 'node:buffer';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { clip } from '../web/imagerefs.ts';
+import { retryAfterMs } from './turnfailure.ts';
 
 /** Lines in a text; a final newline ends the last line and starts none ("a\nb\n" is 2, as git and `wc -l` count). */
 export const lineCount = (t: unknown) => (typeof t === 'string' && t ? t.replace(/\n$/, '').split('\n').length : 0);
@@ -70,6 +76,10 @@ export type LoopOptions = LoopHooks & {
   maxTokens?: number;
   /** More fields of every request body (OpenRouter: `usage: {include: true}` for the cost). */
   extraBody?: Record<string, unknown>;
+  /** Ollama: calls go to its native chat API (`/api/chat`) with this context size (`options.num_ctx`). Its OpenAI and
+   *  Anthropic endpoints ignore num_ctx, so a model there runs with the server's default (4k in many installs) and
+   *  Ollama cuts a longer prompt without a word (#5783). */
+  ollamaContext?: number;
   /** Before each tool call (`tool`: the name Claude Code would see, Bash or mcp__server__tool): `block` refuses it with
    *  that text, `input` runs it with other arguments (loophooks.ts: the person's PreToolUse hooks, Bot levels). */
   guard?: (tool: string, input: Record<string, unknown>) => Promise<{ block?: string; input?: Record<string, unknown> } | null>;
@@ -80,17 +90,25 @@ export type LoopOptions = LoopHooks & {
 
 export type LoopResult = { lastText: string; steps: number; stopped: 'end' | 'max_steps' | 'aborted'; sessionId: string };
 
-/** An API answered with an error status: the runner maps 402/429 and quota texts to a limit. */
+/** An API answered with an error status: the runner maps it to a failure of the turn (httpFailure in turnfailure.ts). */
 export class LoopHttpError extends Error {
   status: number;
-  constructor(status: number, body: string) {
-    super(`HTTP ${status}: ${body.slice(0, 500)}`);
+  body: string;
+  /** How long the API asked to wait (its Retry-After header), if it said. */
+  retryAfterMs?: number;
+  constructor(status: number, body: string, retryAfter?: number) {
+    // clip, not slice: a body cut at 500 never ends in half a surrogate pair.
+    super(`HTTP ${status}: ${clip(body, 500)}`);
     this.status = status;
+    this.body = body;
+    if (retryAfter) this.retryAfterMs = retryAfter;
   }
 }
 
 const DEFAULT_WINDOW = 128_000;
 const OUT_MAX = 30_000;
+/** The lines of one Read: OUT_MAX with room for the note on the rest. */
+const READ_MAX = OUT_MAX - 100;
 
 /** The chat completions URL of a base address: `https://openrouter.ai/api` → `…/api/v1/chat/completions`. */
 export function chatUrl(base: string): string {
@@ -118,6 +136,12 @@ export function saveSession(file: string, s: Session) {
   fs.renameSync(tmp, file);
 }
 
+/** Whether the loop's session file holds `message` as its last message: the loop saved it before the model read it. */
+export function holdsMessage(file: string, message: string): boolean {
+  const last = loadSession(file, '').messages.at(-1);
+  return last?.role === 'user' && last.content === message;
+}
+
 /** Takes the turn's message back out of the saved session when no model answered it (it is still the last one): it
  *  waits for the next turn, which puts it in again. A session that held nothing else goes. */
 export function takeBackMessage(file: string, message: string) {
@@ -143,7 +167,7 @@ export function repair(messages: Msg[]): Msg[] {
     let j = i + 1;
     for (; j < messages.length && messages[j].role === 'tool'; j++) answered.add((messages[j] as { tool_call_id: string }).tool_call_id);
     for (; i + 1 < j; i++) out.push(messages[i + 1]);
-    for (const c of m.tool_calls) if (!answered.has(c.id)) out.push({ role: 'tool', tool_call_id: c.id, content: 'No result: the turn was interrupted (Taskdesk restarted or the chat was stopped). Run it again if it is still needed.' });
+    for (const c of m.tool_calls) if (!answered.has(c.id)) out.push({ role: 'tool', tool_call_id: c.id, content: 'No result: the turn was interrupted (Dreamshift restarted or the chat was stopped). Run it again if it is still needed.' });
   }
   return out;
 }
@@ -151,7 +175,7 @@ export function repair(messages: Msg[]): Msg[] {
 // ---- the model call ----
 
 type Delta = { content?: string | null; reasoning_details?: unknown[]; /** plain reasoning text (DeepSeek, Ollama, LM Studio, vLLM): shown, never sent back */ reasoning?: string | null; reasoning_content?: string | null; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] };
-type Chunk = { id?: string; model?: string; choices?: { delta?: Delta; message?: Delta; finish_reason?: string | null }[]; usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; cost?: number }; error?: { message?: string; code?: number | string } };
+type Chunk = { id?: string; model?: string; choices?: { delta?: Delta; message?: Delta; finish_reason?: string | null }[]; usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; cost?: number }; error?: string | { message?: string; code?: number | string } };
 
 type Answer = { content: string; toolCalls: ToolCall[]; usage: LoopUsage | null; finish: string | null; reasoningDetails: unknown[]; /** plain reasoning text, for the chat's thinking step */ reasoning: string };
 
@@ -163,9 +187,10 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 const wellFormed = (_key: string, v: unknown) => (typeof v === 'string' ? v.replace(LONE_SURROGATE, '\uFFFD') : v);
 
 /** One streamed chat completion. Network errors (also a stream that drops mid-answer) and 5xx are tried again (3 times); in-stream API errors, invalid JSON and aborts throw at once. */
-export async function complete(o: Pick<LoopOptions, 'baseUrl' | 'apiKey' | 'headers' | 'model' | 'signal' | 'maxTokens' | 'fetch' | 'extraBody'>, messages: Msg[], tools: { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }[]): Promise<Answer> {
-  const f = o.fetch ?? fetch;
-  const body = JSON.stringify({
+export async function complete(o: Pick<LoopOptions, 'baseUrl' | 'apiKey' | 'headers' | 'model' | 'signal' | 'maxTokens' | 'fetch' | 'extraBody' | 'ollamaContext'>, messages: Msg[], tools: { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }[]): Promise<Answer> {
+  const ollama = !!o.ollamaContext && o.ollamaContext > 0;
+  const f = o.fetch ?? (ollama ? patientFetch : fetch);
+  const body = JSON.stringify(ollama ? ollamaBody(o, messages, tools) : {
     model: o.model,
     messages,
     ...(tools.length ? { tools, tool_choice: 'auto' } : {}),
@@ -177,32 +202,196 @@ export async function complete(o: Pick<LoopOptions, 'baseUrl' | 'apiKey' | 'head
   for (let attempt = 0; ; attempt++) {
     let res: Response;
     try {
-      res = await f(chatUrl(o.baseUrl), {
+      res = await f(ollama ? ollamaChatUrl(o.baseUrl) : chatUrl(o.baseUrl), {
         method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(o.apiKey ? { authorization: `Bearer ${o.apiKey}` } : {}), ...(o.headers ?? {}) },
+        headers: { 'content-type': 'application/json', accept: ollama ? 'application/x-ndjson' : 'text/event-stream', ...(o.apiKey ? { authorization: `Bearer ${o.apiKey}` } : {}), ...(o.headers ?? {}) },
         body,
         signal: o.signal,
       });
     } catch (e) {
-      if (o.signal?.aborted || attempt >= 2) throw e;
+      if (o.signal?.aborted) throw e;
+      if (attempt >= 2) throw withCause(e);
       await sleep(1000 * 2 ** attempt, o.signal);
       continue;
     }
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      if (res.status >= 500 && attempt < 2) {
+      // A local Ollama's 5xx is no passing outage (a model that does not fit, its load timeout, a crashed runner):
+      // asking again would only keep the chat silent for minutes before the error shows (#5784).
+      if (res.status >= 500 && attempt < 2 && !ollama) {
         await sleep(1000 * 2 ** attempt, o.signal);
         continue;
       }
-      throw new LoopHttpError(res.status, text);
+      throw new LoopHttpError(res.status, text, retryAfterMs(res.headers.get('retry-after')));
     }
     try {
-      return await readStream(res, o.model);
+      return await (ollama ? readOllamaStream(res, o.model) : readStream(res, o.model));
     } catch (e) {
-      if (e instanceof LoopHttpError || e instanceof SyntaxError || o.signal?.aborted || attempt >= 2) throw e;
+      if (e instanceof LoopHttpError || e instanceof SyntaxError || o.signal?.aborted) throw e;
+      if (attempt >= 2) throw withCause(e);
       await sleep(1000 * 2 ** attempt, o.signal);
     }
   }
+}
+
+/** The words of an API's error body: `{"error": "…"}` (Ollama's own API), `{"error": {"message": "…"}}` (OpenAI's
+ *  shape), `{"message": "…"}`, else the body itself, trimmed and short. */
+export function apiMessage(body: string): string {
+  const t = body.trim();
+  try {
+    const j = JSON.parse(t) as { error?: unknown; message?: unknown };
+    const e = j?.error;
+    const m = typeof e === 'string' ? e : e && typeof e === 'object' && typeof (e as { message?: unknown }).message === 'string' ? (e as { message: string }).message : typeof j?.message === 'string' ? j.message : '';
+    if (m.trim()) return clip(m.trim(), 500);
+  } catch {
+    /* not JSON: the text itself */
+  }
+  return clip(t.replace(/\s+/g, ' '), 500);
+}
+
+/** Node's fetch says only "fetch failed"; the reason is in its cause (a refused connection, a timeout): both go into
+ *  the error the chat shows. */
+export function withCause(e: unknown): unknown {
+  if (!(e instanceof Error) || !(e.cause instanceof Error) || !e.cause.message || e.message.includes(e.cause.message)) return e;
+  const code = (e.cause as { code?: unknown }).code;
+  const err = new TypeError(`${e.message} (${e.cause.message}${typeof code === 'string' && !e.cause.message.includes(code) ? `, ${code}` : ''})`, { cause: e.cause });
+  return err;
+}
+
+/**
+ * fetch without Node's 5-minute limits (undici's headersTimeout and bodyTimeout, 300 s): Ollama sends its headers only
+ * with the first token, after it loaded the model and read the whole prompt, which takes longer than that on a slow
+ * computer. Node's fetch then gave up with a bare "fetch failed" (Ollama logged a 500 at 5m0s), was asked again twice,
+ * and the chat stayed silent for a quarter of an hour (#5784). Stop still ends it (`signal`).
+ */
+export const patientFetch = ((input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  const mod = url.protocol === 'https:' ? https : http;
+  const signal = init?.signal ?? undefined;
+  return new Promise<Response>((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason ?? new Error('aborted'));
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const req = mod.request(url, { method: init?.method ?? 'GET', headers }, (res) => {
+      const out = new Headers();
+      for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) out.set(k, Array.isArray(v) ? v.join(', ') : v);
+      const status = res.statusCode ?? 500;
+      const body = status === 204 || status === 304 ? null : (Readable.toWeb(res) as ReadableStream<Uint8Array>);
+      resolve(new Response(body, { status, statusText: res.statusMessage, headers: out }));
+    });
+    const onAbort = () => req.destroy(signal?.reason instanceof Error ? signal.reason : new Error('aborted'));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    req.on('close', () => signal?.removeEventListener('abort', onAbort));
+    req.on('error', (e) => reject(new TypeError('fetch failed', { cause: e })));
+    if (typeof init?.body === 'string') req.end(init.body);
+    else req.end();
+  });
+}) as typeof fetch;
+
+// ---- Ollama's native chat API (num_ctx per request, #5783) ----
+
+/** `/api/chat` of an Ollama address, also when it was given with its OpenAI path (`http://127.0.0.1:11434/v1`). */
+export function ollamaChatUrl(base: string): string {
+  return `${base.replace(/\/+$/, '').replace(/\/v1$/, '')}/api/chat`;
+}
+
+/** A chat completions session as Ollama's native messages: tool call arguments as objects, a tool result with the
+ *  name of the call it answers. Reasoning details stay out (Ollama has no field for them). */
+export function ollamaMessages(messages: Msg[]): Record<string, unknown>[] {
+  const names = new Map<string, string>();
+  return messages.map((m) => {
+    if (m.role === 'assistant') {
+      const calls = (m.tool_calls ?? []).map((c) => {
+        names.set(c.id, c.function.name);
+        let args: unknown = {};
+        try {
+          args = JSON.parse(c.function.arguments || '{}');
+        } catch {
+          /* a call whose arguments were no JSON (it got an error result): sent with none */
+        }
+        return { id: c.id, function: { name: c.function.name, arguments: args && typeof args === 'object' && !Array.isArray(args) ? args : {} } };
+      });
+      return { role: 'assistant', content: m.content ?? '', ...(calls.length ? { tool_calls: calls } : {}) };
+    }
+    if (m.role === 'tool') return { role: 'tool', content: m.content, tool_call_id: m.tool_call_id, ...(names.has(m.tool_call_id) ? { tool_name: names.get(m.tool_call_id) } : {}) };
+    return { role: m.role, content: m.content };
+  });
+}
+
+/** The body of one native Ollama call: the context size Dreamshift needs, and the output limit as num_predict. */
+export function ollamaBody(o: Pick<LoopOptions, 'model' | 'maxTokens' | 'extraBody' | 'ollamaContext'>, messages: Msg[], tools: { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }[]): Record<string, unknown> {
+  return {
+    model: o.model,
+    messages: ollamaMessages(messages),
+    ...(tools.length ? { tools } : {}),
+    stream: true,
+    ...(o.extraBody ?? {}),
+    options: { num_ctx: o.ollamaContext, ...(o.maxTokens ? { num_predict: o.maxTokens } : {}) },
+  };
+}
+
+type OllamaLine = {
+  model?: string;
+  message?: { content?: string; thinking?: string; tool_calls?: { id?: string; function?: { name?: string; arguments?: unknown } }[] };
+  done?: boolean;
+  done_reason?: string;
+  prompt_eval_count?: number;
+  prompt_eval_cached_count?: number;
+  eval_count?: number;
+  error?: unknown;
+};
+
+/** Reads Ollama's NDJSON stream (or one JSON answer) into one answer. A line with `error` (the runner failed while it
+ *  answered) is the call's error; a stream without its `done` line was cut and is tried again (complete). */
+async function readOllamaStream(res: Response, model: string): Promise<Answer> {
+  const ans: Answer = { content: '', toolCalls: [], usage: null, finish: null, reasoningDetails: [], reasoning: '' };
+  let usedModel = model;
+  let done = false;
+  let n = 0;
+  const take = (l: OllamaLine) => {
+    if (l.error) throw new LoopHttpError(500, JSON.stringify({ error: l.error }));
+    if (l.model) usedModel = l.model;
+    const m = l.message;
+    if (m?.content) ans.content += m.content;
+    if (typeof m?.thinking === 'string' && ans.reasoning.length < 200_000) ans.reasoning += m.thinking;
+    for (const t of m?.tool_calls ?? []) {
+      const a = t.function?.arguments;
+      ans.toolCalls.push({ id: t.id || `call_${Date.now().toString(36)}_${n}`, type: 'function', function: { name: t.function?.name ?? '', arguments: typeof a === 'string' ? a || '{}' : JSON.stringify(a ?? {}) } });
+      n++;
+    }
+    if (l.done) {
+      done = true;
+      ans.finish = l.done_reason || 'stop';
+      ans.usage = { id: '', model: usedModel, prompt: l.prompt_eval_count ?? 0, completion: l.eval_count ?? 0, cached: l.prompt_eval_cached_count ?? 0 };
+    }
+  };
+  const type = res.headers.get('content-type') ?? '';
+  if (type.includes('application/json')) take((await res.json()) as OllamaLine);
+  else {
+    if (!res.body) throw new Error('Model stream ended before completion');
+    const dec = new TextDecoder();
+    let buf = '';
+    const line = (raw: string) => {
+      const t = raw.trim();
+      if (!t) return;
+      let l: OllamaLine;
+      try {
+        l = JSON.parse(t) as OllamaLine;
+      } catch {
+        return;
+      }
+      take(l);
+    };
+    for await (const part of res.body as unknown as AsyncIterable<Uint8Array>) {
+      buf += dec.decode(part, { stream: true });
+      for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+        line(buf.slice(0, i));
+        buf = buf.slice(i + 1);
+      }
+    }
+    line(buf + dec.decode());
+  }
+  if (!done) throw new Error('Model stream ended before completion');
+  return ans;
 }
 
 function sleep(ms: number, signal?: AbortSignal) {
@@ -247,6 +436,7 @@ async function readStream(res: Response, model: string): Promise<Answer> {
   let id = '';
   let usedModel = model;
   const take = (c: Chunk) => {
+    if (typeof c.error === 'string') throw new LoopHttpError(500, c.error);
     if (c.error) throw new LoopHttpError(Number(c.error.code) || 500, c.error.message ?? JSON.stringify(c.error));
     if (c.id) id = c.id;
     if (c.model) usedModel = c.model;
@@ -286,6 +476,15 @@ async function readStream(res: Response, model: string): Promise<Answer> {
       for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
         const line = buf.slice(0, i).trim();
         buf = buf.slice(i + 1);
+        // A server that failed after the stream began may write its error as a bare JSON line (Ollama does).
+        if (line.startsWith('{"error"')) {
+          try {
+            take(JSON.parse(line) as Chunk);
+          } catch (e) {
+            if (e instanceof LoopHttpError) throw e;
+          }
+          continue;
+        }
         if (!line.startsWith('data:')) continue; // comments (": OPENROUTER PROCESSING"), event names
         const data = line.slice(5).trim();
         if (!data) continue;
@@ -321,7 +520,7 @@ const BUILTINS: { name: string; description: string; parameters: Record<string, 
   },
   {
     name: 'Read',
-    description: 'Read a text file. Lines come numbered (cat -n). offset: first line (1-based), limit: number of lines (default 2000).',
+    description: 'Read a text file. Lines come numbered (cat -n). offset: first line (1-based), limit: number of lines (default 2000). A long file comes in parts: the last line says where to read on.',
     parameters: { type: 'object', properties: { file_path: { type: 'string' }, offset: { type: 'number' }, limit: { type: 'number' } }, required: ['file_path'] },
   },
   {
@@ -468,7 +667,7 @@ export async function runBuiltin(name: string, a: Record<string, unknown>, o: { 
   const abs = (p: unknown) => {
     const s = str(p);
     if (!s) throw new Error('file_path is missing.');
-    return path.resolve(o.cwd, s.replace(/^~(?=\/|$)/, process.env.HOME ?? '~'));
+    return path.resolve(o.cwd, s.replace(/^~(?=\/|$)/, os.homedir()));
   };
   switch (name) {
     case 'TodoWrite': {
@@ -498,9 +697,20 @@ export async function runBuiltin(name: string, a: Record<string, unknown>, o: { 
       // Past the end is no empty file: a model told so may write over the file.
       if (from > lines.length) return { text: `offset ${from} is past the end of ${file}: it has ${lines.length} line${lines.length === 1 ? '' : 's'}.`, isError: true };
       const n = Math.max(1, Number(a.limit) || 2000);
-      const shown = lines.slice(from - 1, from - 1 + n).map((l, i) => `${String(from + i).padStart(6)}\t${l.length > 2000 ? `${l.slice(0, 2000)}…` : l}`);
-      const more = from - 1 + n < lines.length ? `\n[${lines.length - (from - 1 + n)} more lines: read on with offset ${from + n}]` : '';
-      return { text: cut(shown.join('\n') + more) };
+      // Whole lines up to the output limit, then the offset of the first line left out: a cut in the middle would lose
+      // lines that the note then skips.
+      const shown: string[] = [];
+      let size = 0;
+      for (const l of lines.slice(from - 1, from - 1 + n)) {
+        // clip, not slice: a very long line never reaches the model with half an emoji at the cut.
+        const row = `${String(from + shown.length).padStart(6)}\t${l.length > 2000 ? `${clip(l, 2000)}…` : l}`;
+        size += row.length + 1;
+        if (size > READ_MAX) break;
+        shown.push(row);
+      }
+      const next = from + shown.length;
+      const more = next <= lines.length ? `\n[${lines.length - next + 1} more lines: read on with offset ${next}]` : '';
+      return { text: shown.join('\n') + more };
     }
     case 'Write': {
       if (typeof a.content !== 'string') return { text: 'Write requires content as a string.', isError: true };
@@ -599,7 +809,7 @@ export async function compactSession(o: LoopOptions, s: Session, instructions = 
   if (ans.usage) o.onUsage?.(uniqueUsage(ans.usage, `${s.id}:compact:${Date.now().toString(36)}`));
   const summary = ans.content.trim();
   if (!summary) return null;
-  const note: Msg = { role: 'user', content: `[Taskdesk: the earlier part of this conversation was compacted. Its summary:\n${summary}\n]${keepTail ? '' : '\n\nGo on with the task from where the summary ends.'}` };
+  const note: Msg = { role: 'user', content: `[Dreamshift: the earlier part of this conversation was compacted. Its summary:\n${summary}\n]${keepTail ? '' : '\n\nGo on with the task from where the summary ends.'}` };
   s.messages = keepTail ? [note, { role: 'assistant', content: 'Understood.' }, ...tail] : [note];
   const after = estimate(s.messages) + fixed;
   o.onCompact?.(before, after, summary);
@@ -626,9 +836,9 @@ function orAbort<T>(p: Promise<T>, signal: AbortSignal | undefined, stopped: T):
   });
 }
 
-const CUT_NOTE = '\n\n[Taskdesk: this answer was cut: the model reached its output limit.]';
+const CUT_NOTE = '\n\n[Dreamshift: this answer was cut: the model reached its output limit.]';
 
-/** One turn: `message` from the person (or Taskdesk), then model and tools until the model answers without tools. */
+/** One turn: `message` from the person (or Dreamshift), then model and tools until the model answers without tools. */
 export async function runLoop(o: LoopOptions, message: string, sessionId: string): Promise<LoopResult> {
   const s = loadSession(o.sessionFile, sessionId);
   const window = o.contextWindow ?? DEFAULT_WINDOW;
@@ -695,6 +905,9 @@ export async function runLoop(o: LoopOptions, message: string, sessionId: string
     }
     const appendIncoming = () => {
       if (o.signal?.aborted) return false;
+      // No model call left in this turn: one taken now would never be read (the runner drops it from its queue as
+      // taken), so it stays queued for the next turn.
+      if (step + 1 >= max) return false;
       const incoming = o.takeMessages?.() ?? [];
       if (!incoming.length) return false;
       for (const msg of incoming) {
@@ -711,11 +924,13 @@ export async function runLoop(o: LoopOptions, message: string, sessionId: string
     for (const c of toolCalls) {
       let args: Record<string, unknown> = {};
       let result: ToolResult;
+      let started = false;
       const name = c.function.name;
       const display = ext.has(name) ? (ext.get(name) as ExternalTool & { display?: string }).display ?? name : name;
       try {
         const parsed = JSON.parse(c.function.arguments || '{}') as unknown;
         args = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+        started = true;
         o.onTool?.(c.id, display, args);
         const stopped = { text: 'Stopped by the person.', isError: true };
         const known = builtinNames.has(name) || ext.has(name);
@@ -727,7 +942,7 @@ export async function runLoop(o: LoopOptions, message: string, sessionId: string
         else if (ext.has(name)) result = await orAbort(ext.get(name)!.call(args), o.signal, stopped);
         else result = { text: `There is no tool "${name}". Use one of: ${[...builtinNames, ...ext.keys()].join(', ')}.`, isError: true };
       } catch (e) {
-        if (!(e instanceof SyntaxError)) o.onTool?.(c.id, display, args);
+        if (!started) o.onTool?.(c.id, display, args);
         result = { text: e instanceof SyntaxError ? `The arguments are not valid JSON (${e.message}). Call the tool again with a JSON object.` : `Error: ${(e as Error).message}`, isError: true };
       }
       o.onTool?.(c.id, display, args, result);
@@ -741,7 +956,7 @@ export async function runLoop(o: LoopOptions, message: string, sessionId: string
 }
 
 /** One question without tools or a kept session (the orchestrator, summaries). */
-export async function askOnce(o: Pick<LoopOptions, 'baseUrl' | 'apiKey' | 'headers' | 'model' | 'signal' | 'fetch' | 'onUsage' | 'maxTokens' | 'extraBody'>, system: string, prompt: string): Promise<string> {
+export async function askOnce(o: Pick<LoopOptions, 'baseUrl' | 'apiKey' | 'headers' | 'model' | 'signal' | 'fetch' | 'onUsage' | 'maxTokens' | 'extraBody' | 'ollamaContext'>, system: string, prompt: string): Promise<string> {
   const ans = await complete(o, [{ role: 'system', content: system }, { role: 'user', content: prompt }], []);
   if (ans.usage) o.onUsage?.(uniqueUsage(ans.usage, `once:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`));
   return ans.content.trim();

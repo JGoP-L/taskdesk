@@ -4,6 +4,12 @@ const { EventEmitter } = require('node:events');
 const path = require('node:path');
 const { safeName, freePath, attach } = require('./downloads.cjs');
 
+test('download name collisions past 999 still find an unused path', () => {
+  const dir = path.resolve('downloads');
+  const free = path.join(dir, 'chat (1001).md');
+  assert.equal(freePath(dir, 'chat.md', (candidate) => candidate !== free), free);
+});
+
 test('a download name stays a plain file name', () => {
   assert.equal(safeName('taskdesk-oss-manager.md'), 'taskdesk-oss-manager.md');
   assert.equal(safeName('../../etc/passwd'), 'passwd');
@@ -41,6 +47,23 @@ function fakeItem(name) {
   return item;
 }
 
+test('two sessions downloading the same name at once do not write into one file', () => {
+  const first = new EventEmitter();
+  const second = new EventEmitter();
+  const dir = '/home/x/Downloads';
+  const opts = { dir: () => dir, tell: () => {}, exists: () => false };
+  attach(first, opts);
+  attach(second, opts);
+  const a = fakeItem('notes.md');
+  const b = fakeItem('notes.md');
+  first.emit('will-download', {}, a, 'share');
+  second.emit('will-download', {}, b, 'main');
+  assert.equal(a.saved, path.join(dir, 'notes.md'));
+  assert.equal(b.saved, path.join(dir, 'notes (2).md'));
+  a.emit('done', {}, 'completed');
+  b.emit('done', {}, 'completed');
+});
+
 test('every download is saved into the folder without a dialog, and the page is told', () => {
   const ses = new EventEmitter();
   const told = [];
@@ -54,4 +77,5 @@ test('every download is saved into the folder without a dialog, and the page is 
   assert.equal(b.saved, path.join('/home/x/Downloads', 'chat (2).md'));
   a.emit('done', {}, 'completed');
   assert.deepEqual(told, [['page', { state: 'completed', name: 'chat.md', folder: 'Downloads' }]]);
+  b.emit('done', {}, 'completed');
 });
