@@ -233,6 +233,13 @@ test("toSlackText: a package scope starting with here, channel or everyone stays
   assert.equal(toSlackText("@everyone, deploy at 5", []), "<!everyone>, deploy at 5");
 });
 
+test("compose: a combining mark after a broadcast name keeps it literal", async () => {
+  const { toSlackText } = await import("./slackview.ts");
+  for (const text of ["@here\u0301", "@channel\u0301", "@everyone\u0301"]) {
+    assert.equal(toSlackText(text, []), text);
+  }
+});
+
 test("compose: a vowel sign belongs to the name", async () => {
   const { insertMention, mentionQuery, toSlackText } = await import("./slackview.ts");
   const people = [{ id: "U1", name: "राम" }, { id: "U2", name: "प्रिया" }];
