@@ -470,11 +470,19 @@ function dayInZone(ms: number, tz?: string | null): string | null {
  *  and Unix time in milliseconds or seconds (ClickUp's Due Date and Date Created; the text is in its "… Text" columns),
  *  as the day it is in `tz` (the person's zone, personZone; the service's own without one). */
 export function csvDate(s: string, dayFirst = false, tz?: string | null): string | null {
-  const v = s.trim();
+  let v = s.trim();
   if (/^\d{10}(?:\d{3})?$/.test(v)) {
     // ClickUp keeps a day without a time at 4:00 where the person set it: in UTC that is still the day before for
     // anyone more than 4 hours east, so a server reads the day in the person's zone (#4696).
     return dayInZone(v.length === 10 ? +v * 1000 : +v, tz);
+  }
+  // Resolve the column's date order first, keeping the time and offset for the same conversion as ISO dates.
+  const numeric = NUMERIC_DATE.exec(v);
+  if (numeric) {
+    const [, first, , second, year] = numeric;
+    const day = dayFirst ? ymd(+year, +second, +first) : ymd(+year, +first, +second);
+    if (!day || numeric[0] === v) return day;
+    v = day + v.slice(numeric[0].length);
   }
   const iso = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(Z|UTC|GMT|[+-]\d{2}(?::?\d{2})?)$/i.exec(v);
   if (iso) {
@@ -487,8 +495,6 @@ export function csvDate(s: string, dayFirst = false, tz?: string | null): string
   if (m) return ymd(+m[1], +m[2], +m[3]);
   m = /^(\d{1,2})\/([A-Za-z]{3})[a-z]*\/(\d{2,4})/.exec(v);
   if (m && MONTHS.includes(m[2].toLowerCase())) return ymd(+m[3], MONTHS.indexOf(m[2].toLowerCase()) + 1, +m[1]);
-  m = NUMERIC_DATE.exec(v);
-  if (m) return dayFirst ? ymd(+m[4], +m[3], +m[1]) : ymd(+m[4], +m[1], +m[3]);
   m = /^(\d{1,2})\.(\d{1,2})\.(\d{2,4})/.exec(v);
   if (m) return ymd(+m[3], +m[2], +m[1]);
   let t = Date.parse(v);
