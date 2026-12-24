@@ -295,7 +295,19 @@ function htmlToText(h) {
     .replace(/<(?:br|hr)(?:[\t\n\f\r ][^<>]*)?\/?>/gi, '\n')
     .replace(/<\/(p|div|li|tr|table|h\d|blockquote)>/gi, '\n')
     .replace(/<\/t[dh]>/gi, ' ')
-  return decodeEntities(upToLast(t, '>', /<[^>]+>/g, ''))
+  // A block can follow bare text or an inline tag. Don't add a second break after a closing block.
+  let end = 0
+  let inLine = false
+  return decodeEntities(upToLast(t, '>', /<[^>]+>/g, (tag, at) => {
+    // Ignore indentation between tags when checking the last line.
+    let i = at - 1
+    while (i >= end && /[ \t\r]/.test(t[i])) i--
+    if (i >= end) inLine = t[i] !== '\n'
+    end = at + tag.length
+    if (!inLine || !/^<(?:div|p)(?:\s|>)/i.test(tag)) return ''
+    inLine = false
+    return '\n'
+  }))
 }
 
 /** The body of a payload in one type (text/plain or text/html): the first part of that type, except in a

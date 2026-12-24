@@ -103,6 +103,15 @@ test('bodyOf: text/plain first, html as text', () => {
   assert.equal(s.bodyOf(mixed).trim(), 'Real')
 })
 
+test('bodyOf and forwardBlock keep a new paragraph separate from the amount before it', () => {
+  for (const html of ['Balance: $120<div>30 days left</div>', 'Balance: <b>$120</b><p class="terms">30 days left</p>']) {
+    const payload = { mimeType: 'text/html', body: { data: enc(html) } }
+    const expected = 'Balance: $120\n30 days left'
+    assert.equal(s.bodyOf(payload), expected)
+    assert.ok(s.forwardBlock({ payload }).endsWith('\n\n' + expected))
+  }
+})
+
 test('bodyOf and forwardBlock keep numbers on opposite sides of a horizontal rule separate', () => {
   for (const rule of ['<hr>', '<HR/>', '<hr class="divider" />']) {
     const payload = { mimeType: 'text/html', body: { data: enc('Balance: $120' + rule + '30 days left') } }
@@ -700,7 +709,7 @@ test('bodyOf: a hidden tag ends at its own close; unclosed blocks and any case a
   assert.equal(body('<p>Hi</p><div style="display:none">pre</p><p>Body</p>'), 'Hi\npre\nBody')
   assert.equal(body('<div title="a<b" style="display:none">pre</div><p>Body</p>'), 'Body')
   assert.equal(body('<TITLE>T</title><DIV style="DISPLAY: none">x</Div><p>Body</p>'), 'Body')
-  assert.equal(body('<title>T<p>Body</p>'), 'TBody')
+  assert.equal(body('<title>T<p>Body</p>'), 'T\nBody')
   // Comments (such as Outlook MSO conditionals) and self-closing tags inside or before a hidden preheader must not shift its close onto the outer wrapper.
   assert.equal(body('<div><div style="display:none"><!--[if mso]><div><![endif]-->Hidden preheader</div><div>Important visible body</div></div>'), 'Important visible body')
   assert.equal(body('<!-- <div style="display:none"> --><div>Important visible body</div>'), 'Important visible body')
