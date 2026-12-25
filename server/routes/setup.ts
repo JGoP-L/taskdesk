@@ -50,6 +50,8 @@ import { INSTALL_IDS, demoStatus, installStatus, startInstall, type InstallId } 
 import { claudeBin } from '../runner.ts';
 import { isAdmin } from '../authz.ts';
 import { featuresOf } from '../../web/features.ts';
+import { clip } from '../../web/imagerefs.ts';
+import { picksReady } from '../connectorpicks.ts';
 import { setupAgentPrompt } from '../setupPrompt.ts';
 import { origin } from './tasks.ts';
 import { send } from '../runner.ts';
@@ -58,9 +60,10 @@ import { dictationStatus } from '../dictate.ts';
 import { cuaPermissions, startCuaGrant } from '../macperms.ts';
 import { GH_LOGIN_CARD, forgetGithubLogin, ghLoginCommand, githubApp, githubAppProblem, githubLoginSettled, githubLogout, setGithubApp } from '../github.ts';
 import { openTerminal, terminalOutput } from '../terminal.ts';
-import { ACTIONS, applyAction, isItemId, sessionItems, isMailConnector, itemsFor, loadStored, localCuaState, loginsState, openItems, phoneState, resolve, saveStored, serverCuaState, serverAwakeState, localAwakeState, messengerState, type Action, type Detected, type ItemId, type Platform } from '../setupitems.ts';
+import { ACTIONS, applyAction, isItemId, sessionItems, isMailConnector, itemsFor, loadStored, localCuaState, loginsState, openItems, phoneState, resolve, saveStored, serverCuaState, messengerState, type Action, type Detected, type ItemId, type Platform } from '../setupitems.ts';
 import { createServerPreset, desktopOpen } from '../desktopwindows.ts';
 import { kitLink } from '../kitcmd.ts';
+import { personServerNames } from '../mcp.ts';
 
 /** The messenger item (id 'whatsapp'): WhatsApp's cheap summary of `GET /api/whatsapp` and every other messenger's
  *  `GET /api/channels/<id>`; done once any of them is linked with someone allowed. */
@@ -106,7 +109,10 @@ async function detect(ctx: Ctx): Promise<Partial<Record<ItemId, Detected>>> {
     ? { ok: true, detail: [login || (server.length ? plural(server.length, 'Claude account') : ''), ...others.map((p) => p.name)].filter(Boolean).join(', ') }
     : { ok: false };
   const places = listPlaces(person).filter((p) => p.id !== 'mac');
-  const conns = s.connections.filter((c) => !/^taskdesk$/i.test(c));
+  // A shared server: the person's own connectors, from their kit (the service's ~/.claude.json holds none of them).
+  const me = isMultiplayer() ? ctxPerson(ctx) : undefined;
+  const names = me ? ((await personServerNames(me)) ?? []) : s.connections;
+  const conns = names.filter((c) => !/^taskdesk$/i.test(c));
   const wa = messengersState(person);
   const phones = phonesOf(person);
   const ui = s.caps;
@@ -120,7 +126,7 @@ async function detect(ctx: Ctx): Promise<Partial<Record<ItemId, Detected>>> {
     iphone: phoneState({ mesh: ui.mesh, phones: phones.map((d) => d.name ?? ''), seen: phoneSeen(person) }),
     whatsapp: wa,
     desktop: stored.desktopAt ? { ok: true, detail: 'Desktop app seen' } : { ok: false },
-    mail: mailState(person, s.connections),
+    mail: mailState(person, names),
   };
   // The GitHub CLI's login (as the person): known within a minute of a sign-in; the app asks again by itself.
   const gh = await githubLoginSettled(isMultiplayer() ? ctxPerson(ctx) : undefined);
@@ -131,21 +137,19 @@ async function detect(ctx: Ctx): Promise<Partial<Record<ItemId, Detected>>> {
   if (platform === 'server') {
     out.logins = loginsState(vaultsOf(isMultiplayer() ? (person ?? '') : ''));
     const sec = serverSecurity();
-    out.security = !sec.installed ? { ok: false, na: 'Comes with the next server update' } : securityDone(sec) ? { ok: true, detail: `Firewall on, SSH ${sec.ssh === 'private' ? 'only over the Dreamshift network' : sec.ssh === 'public' ? 'public' : 'off'}` } : { ok: false };
+    out.security = !sec.installed ? { ok: false, na: 'Comes with the next server update' } : securityDone(sec) ? { ok: true, detail: `Firewall on, SSH ${sec.ssh === 'private' ? 'only over the Dreamshift network' : sec.ssh === 'public' ? 'public' : 'off'}` } : isAdmin(ctx) ? { ok: false } : { ok: false, na: 'An admin of this server sets it up' };
     const mac = macStatus(person);
     out.mac = mac.online ? { ok: true, detail: 'Online' } : mac.macs.length || macGuardShown(person) ? { ok: true, detail: 'Paired, offline now' } : mac.pending ? { ok: false, detail: `${computerLabel(mac.pending)} waits for your OK (⇧D)` } : { ok: false };
     // Computer use on the person's computer (a yes in the tour comes back here as an open item the agent installs).
     // A Mac reports Cua Driver and its two switches (info.cua); a ready one counts first.
     const cuaMacs = mac.macs.flatMap((m) => (m.online && m.info?.cua ? [m.info.cua] : []));
-    out.cua = serverCuaState({ allowed: getSettings(ctx.person ?? null).features.computerUse === true, computer: mac.macs.length > 0, cua: mac.macs.some((m) => m.online && !!m.info?.caps.includes('cua')), mac: cuaMacs.find((c) => c.accessibility && c.screenRecording) ?? cuaMacs[0] ?? null });
-    // Keep awake on the person's computer (info.awake from a Mac's service; a Windows or Linux app holds itself awake).
-    out.awake = serverAwakeState({ paired: mac.macs.length > 0, computers: mac.macs.filter((m) => m.online).map((m) => ({ platform: m.platform ?? 'mac', awake: m.info?.awake ?? null })) });
+    const windows = mac.macs.find((m) => m.online && m.info?.cuaFailed)?.info?.cuaFailed ?? null;
+    out.cua = serverCuaState({ windows, allowed: getSettings(ctx.person ?? null).features.computerUse === true, computer: mac.macs.length > 0, cua: mac.macs.some((m) => m.online && !!m.info?.caps.includes('cua')), mac: cuaMacs.find((c) => c.accessibility && c.screenRecording) ?? cuaMacs[0] ?? null });
   } else {
     out.chrome = s.chrome ? (s.connections.some((c) => /chrome-devtools/i.test(c)) ? { ok: true, detail: 'Chrome and its connector' } : { ok: false, detail: 'Connector not added (Settings › Connectors: Chrome DevTools)' }) : { ok: false, detail: 'Google Chrome is not installed' };
     // Cua Driver is not touched before the person's yes to computer use: running it (even its read-only status) makes
     // macOS attribute app access to Dreamshift, and its notice came in the middle of the first-start tour.
     out.cua = getSettings(ctx.person ?? null).features.computerUse === true ? await cuaState(s.connections.some((c) => /cua/i.test(c))) : { ok: false, detail: 'Waiting for your yes to computer use' };
-    out.awake = localAwakeState({ on: getSettings().keepAwake, ready: ui.awakeReady });
   }
   return out;
 }
@@ -222,6 +226,8 @@ async function startSetupNow(ctx: Ctx, want: string[] | null): Promise<{ task: T
   const model = await modelFor(getProvider(provider), use.model);
   if (model === null) return { error: `Pick a model for ${getProvider(provider).name} first.` };
   const name = ctxPerson(ctx)?.name ?? userName();
+  // The brief lists the most used services once: wait briefly for their popularity (never by stars alone).
+  if (todo.some((i) => i.id === 'connectors')) await picksReady(8_000);
   const task = createTask({
     prompt: setupAgentPrompt({ platform, items: todo, later, name, only: !!want, language: getSettings(ctx.person ?? null).language }),
     cwd: homeOf(ctx), provider, model, place: 'mac',
@@ -247,6 +253,7 @@ export async function startMovedSetup(ctx: Ctx, o: { title: string; lead: string
   const use = defaultProvider(ctx.person);
   const model = (await modelFor(getProvider(use.provider), use.model)) ?? '';
   const name = ctxPerson(ctx)?.name ?? userName();
+  if (todo.some((i) => i.id === 'connectors')) await picksReady(8_000);
   const task = createTask({
     prompt: setupAgentPrompt({ platform, items: todo, later, name, language: getSettings(ctx.person ?? null).language }),
     cwd: homeOf(ctx), provider: use.provider, model, place: 'mac',
@@ -295,7 +302,7 @@ async function stepEffect(ctx: Ctx, step: StepId, action: StepAction, value: unk
   switch (step) {
     case 'hello': {
       if (action !== 'done' || value === undefined) return value;
-      const name = typeof value === 'string' ? value.trim().slice(0, 40) : '';
+      const name = typeof value === 'string' ? clip(value.trim(), 40) : '';
       if (!name) throw new Refused('value: the first name, a non-empty string.', 400);
       // On a shared server a name is how people see each other: only the person gives their own, never an agent (it may
       // mark the step done without a value). A single computer has one person: an outside agent may set it there.

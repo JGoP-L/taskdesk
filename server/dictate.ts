@@ -7,6 +7,7 @@ import path from 'node:path';
 import { caps, isServer } from './mode.ts';
 import { getSettings } from './settings.ts';
 import { clip } from '../web/imagerefs.ts';
+import { textWindow } from '../web/textwindow.ts';
 import { listProviders, readKeyFor } from './providers.ts';
 import { isMultiplayer } from './people.ts';
 import { SPEECH_MODELS, effectiveLanguage, setupModel, speechModel, type SpeechModel } from './speech/catalog.ts';
@@ -268,10 +269,11 @@ function engines(person: string | null | undefined, voice: boolean): Engine[] {
   return out;
 }
 
-async function cloudCall(wav: Buffer, language: string, e: Engine, signal?: AbortSignal): Promise<string> {
+async function cloudCall(wav: Buffer, language: string, e: Engine, signal?: AbortSignal, german = true): Promise<string> {
   // The prompt sets style and vocabulary; German and English are often mixed in one sentence. Another fixed language
-  // gets the vocabulary only: the German sentence would name the wrong languages for it.
-  const mixed = language === 'auto' || language === 'de' || language === 'en';
+  // gets the vocabulary only: the German sentence would name the wrong languages for it. So does a detected language
+  // ("auto") for a person who speaks no German (`german`): French and English, say.
+  const mixed = language === 'de' || language === 'en' || (language === 'auto' && german);
   const send = (withLanguage: boolean) => {
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(wav)], { type: 'audio/wav' }), 'audio.wav');
@@ -305,14 +307,14 @@ const wordCount = (t: string) => t.split(/\s+/).filter(Boolean).length;
 /** Cloud transcript: the first engine that answers. A transcript far too short for the speech goes once more through
  *  the next engine, and the longer one wins: a skipped sentence costs more than a second call. `parallel`: the next
  *  engine starts at once as a backup (voice messages: Voxtral sometimes takes 20 s or more, then the backup is there). */
-async function keyCloudTranscribe(wav: Buffer, language: string, list: Engine[], parallel = false, signal?: AbortSignal): Promise<string> {
+async function keyCloudTranscribe(wav: Buffer, language: string, list: Engine[], parallel = false, signal?: AbortSignal, german = true): Promise<string> {
   const speech = speechSeconds(wav);
   if (speech !== null && speech < 0.3) return '';
   const started = new Map<number, Promise<string>>();
   const run = (i: number) => {
     let p = started.get(i);
     if (!p) {
-      p = cloudCall(wav, language, list[i], signal);
+      p = cloudCall(wav, language, list[i], signal, german);
       p.catch(() => {}); // a backup nobody reads must not end the service
       started.set(i, p);
     }
@@ -349,7 +351,8 @@ async function keyCloudTranscribe(wav: Buffer, language: string, list: Engine[],
 
 const MERGE_WAIT_MS = Number(process.env.TASKDESK_VOICE_MERGE_WAIT_MS) || 5000;
 const MERGE_PROMPT = `You get two speech-recognition transcripts of the same short voice message. The speaker may mix languages, often in one sentence (English tech words stay English). Write the one most likely exact transcript: where they differ, take the reading that makes sense in context; fix obviously misheard names using this list: ${VOCAB} Keep every sentence that either transcript has, unless it is clearly noise. Keep the speaker's words; do not summarize, translate or answer. Reply with JSON only, exactly {"text": "<the transcript>"}.`;
-const words = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').split(/\s+/).filter(Boolean).join(' ');
+// Vowel signs (\p{M}: Hindi, Lao, Thai) count: "दिन" and "दान" are different words.
+const words = (s: string) => s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, '').split(/\s+/).filter(Boolean).join(' ');
 
 /** One transcript from two of the same recording (OpenAI's small model). Falls back to the first one. */
 export async function merge(first: string, second: string): Promise<string> {
@@ -422,8 +425,9 @@ export function stopDictation() {
   llmProc?.kill();
 }
 
-// Whisper says these on silence or noise. Drop them when they are the whole result.
-const HALLUCINATIONS = /^(\[[^\]]*\]|\([^)]*\)|untertitel.*|vielen dank\.?|danke\.?|thank you\.?|thanks for watching.*|bye\.?|tschüss\.?|you|\.+|…)$/i;
+// Whisper says these on silence or noise. Drop them when they are the whole result. The two longer ones must also end
+// like one ("Untertitel im Auftrag des ZDF, 2020"): "Untertitel bitte einschalten" is a person's sentence.
+const HALLUCINATIONS = /^(\[[^\]]*\]|\([^)]*\)|untertitel(?:ung)?\b.*\b(?:amara\.org-community|geiges|funk|zdf|ard|br|swr|wdr|ndr|mdr|orf|srf)(?:,? \d{4})?\.?|vielen dank\.?|danke\.?|thank you\.?|thanks for watching(?: this video)?(?:(?:[,.!]| and\b).*\b(?:watching|subscribe|channel|bye|later|next (?:video|time|one)))?[.!…]*|bye\.?|tschüss\.?|you|\.+|…)$/i;
 
 /** Transcribes a WAV with the person's engine (Settings › Voice). `language` is "auto" or a code; "auto" takes the
  *  person's own language setting. `voice`: a voice message (Automatic then takes the most accurate cloud engine). */
@@ -518,7 +522,8 @@ async function legacyTranscribe(wav: Buffer, language: string, opts: { person?: 
   const list = engines(opts.person, !!opts.voice);
   if (list.length && (cloudFirst() || !local)) {
     try {
-      return await keyCloudTranscribe(wav, language, list, !!opts.voice && list[0].url.includes('openrouter'), opts.signal);
+      const german = languagesOf(speechPrefs(opts.person), getSettings(opts.person ?? null).language).some((l) => /^de(-|$)/i.test(l));
+      return await keyCloudTranscribe(wav, language, list, !!opts.voice && list[0].url.includes('openrouter'), opts.signal, german);
     } catch (e) {
       if (!local || opts.signal?.aborted) throw e;
       console.error(`[dictate] cloud failed, using whisper.cpp: ${(e as Error).message}`);
@@ -809,8 +814,7 @@ export const BOX_CONTEXT_MAX = 1500;
 /** The box's text for a clean-up: it tells the topic, names and terms, so misheard words are fixed the way the box
  *  writes them. Empty when the box is empty. */
 export function boxContext(draft?: BoxDraft | null): string {
-  const before = (draft?.before ?? '').slice(-BOX_CONTEXT_MAX);
-  const after = (draft?.after ?? '').slice(0, BOX_CONTEXT_MAX);
+  const { before, after } = textWindow(draft?.before ?? '', draft?.after ?? '', BOX_CONTEXT_MAX);
   if (!before.trim() && !after.trim()) return '';
   return `The transcript will be inserted at the cursor between box_before and box_after. Use the box's text and the insertion point to resolve ambiguity and correct likely recognition errors in the transcript: it can clarify the topic, references, terminology and how the new speech fits with nearby text. Prefer an interpretation supported by the box when the speech plausibly matches it. Do not invent content, change clear speech, or include the box's text in the result.
 <box_before>
@@ -823,8 +827,7 @@ ${after}
 
 /** A box draft from a request (query or JSON body); null when it carries none. */
 export function boxDraftOf(before: unknown, after: unknown): BoxDraft | null {
-  const b = typeof before === 'string' ? before.slice(-BOX_CONTEXT_MAX) : '';
-  const a = typeof after === 'string' ? after.slice(0, BOX_CONTEXT_MAX) : '';
+  const { before: b, after: a } = textWindow(typeof before === 'string' ? before : '', typeof after === 'string' ? after : '', BOX_CONTEXT_MAX);
   return b.trim() || a.trim() ? { before: b, after: a } : null;
 }
 

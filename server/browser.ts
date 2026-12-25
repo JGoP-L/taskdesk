@@ -30,7 +30,7 @@ import { ChallengeWatcher, isCloudflareCookie } from './cfsolve.ts';
 import { pinBox, pinValue } from '../web/pin.ts';
 import { blankTab, tabForUrl } from '../web/tabpick.ts';
 import { numberLike } from '../web/omnibox.ts';
-import { keepTabs, maxTabs, openerTask, TabActivity, TAB_SWEEP_MS, type TabTaskKind, taskKindOf, watchTabs } from './browsertabs.ts';
+import { keepTabs, maxTabs, openerTask, savedWhole, TabActivity, TAB_SWEEP_MS, type TabTaskKind, taskKindOf, watchTabs } from './browsertabs.ts';
 import { getTask, onChange, openSignInCards } from './store.ts';
 import { openApprovalTaskIds } from './taskapprovals.ts';
 import { startDisplay, xvfbBin } from './xdisplay.ts';
@@ -112,6 +112,9 @@ export function hasGpu(dir = '/dev/dri'): boolean {
 export const webglArgs = (platform: NodeJS.Platform = process.platform, gpu = hasGpu()): string[] =>
   platform === 'linux' && !gpu ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : [];
 
+// macOS ignores --password-store=basic. Without this flag Chrome for Testing asks to read "Chrome Safe Storage" in the Keychain.
+export const mockKeychainArgs: readonly string[] = process.platform === 'darwin' ? ['--use-mock-keychain'] : [];
+
 /** The system the server browser shows itself as: linux (the real one) or mac (TASKDESK_BROWSER_OS=mac, uapersona.ts). */
 export const browserOs = (env: NodeJS.ProcessEnv = process.env): 'mac' | 'linux' => (/^(mac|macos|darwin)$/i.test(env.TASKDESK_BROWSER_OS?.trim() ?? '') ? 'mac' : 'linux');
 
@@ -178,6 +181,7 @@ export class ServerBrowser {
       '--no-first-run',
       '--no-default-browser-check',
       '--password-store=basic',
+      ...mockKeychainArgs,
       '--disable-dev-shm-usage',
       '--disable-background-networking',
       '--disable-sync',
@@ -1218,6 +1222,8 @@ export class LiveView {
       return;
     }
     if (method === 'Target.targetDestroyed') {
+      // The closed tab's chat, before it is forgotten: the view stays in that chat when it has another tab (pickTab).
+      const task = tabTask(this.profile, params.targetId).task;
       this.tabs.delete(params.targetId);
       forgetTab(this.profile, params.targetId);
       if (params.targetId === this.target) {
@@ -1228,7 +1234,7 @@ export class LiveView {
         this.casting = false;
         this.lastFrame = null;
         // Chrome on macOS reports a viewed tab as destroyed while it lives on (a process swap): keep showing it then.
-        if (this.viewers.size) void this.queue(async () => (this.target ? undefined : (await this.alive(gone)) ? this.view(gone) : this.pickTab()));
+        if (this.viewers.size) void this.queue(async () => (this.target ? undefined : (await this.alive(gone)) ? this.view(gone) : this.pickTab(task)));
       }
       this.pushState();
       return;
@@ -1262,10 +1268,14 @@ export class LiveView {
     return !!t;
   }
 
-  /** The newest tab (the one most likely just opened), else a new blank one. */
-  private async pickTab() {
+  /** The task's newest tab (as opening the task shows it, tabForUrl), else the newest tab (the one most likely just
+   * opened), else a new blank one. */
+  private async pickTab(task?: string) {
     // A real page before the blank tab Chrome opens at its start (the view looked empty after each restart).
     const open = [...this.tabs.values()].filter((t) => !t.url.startsWith('devtools://'));
+    // Only a tab of the task's own: an empty tab of no task is not given to it here.
+    const pick = task ? tabForUrl(open.map((t) => ({ ...t, ...tabTask(this.profile, t.id) })), task, null) : null;
+    if (pick && 'show' in pick && !pick.claim) return this.view(pick.show);
     const last = open.filter((t) => t.url !== 'about:blank').pop() ?? open.pop();
     if (last) return this.view(last.id);
     const { targetId } = await this.cdp!.call<{ targetId: string }>('Target.createTarget', { url: NEW_TAB_URL });
@@ -1967,6 +1977,8 @@ export class LiveView {
     if (this.viewers.size === 0) {
       if (this.timer) clearInterval(this.timer);
       this.timer = null;
+    }
+    if (!this.watching()) {
       // Nobody watches: stop the screencast, keep the tab. Agents go on (a pause by the person ends with the view).
       this.manualPause = false;
       this.takenFrom = null;
@@ -2112,11 +2124,13 @@ export class LiveView {
     if (!u) {
       const dir = fs.mkdtempSync(path.join(uploadRoot(), 'taskdesk-upload-'));
       fs.chmodSync(dir, 0o700);
-      const name = (typeof m.name === 'string' ? path.basename(m.name) : '').replace(/[\u0000-\u001f/\\]/g, '').slice(0, 120) || 'file';
+      // "." and ".." are no file names: the file would be its own folder or the uploads folder above it.
+      const base = (typeof m.name === 'string' ? path.basename(m.name) : '').replace(/[\u0000-\u001f/\\]/g, '').slice(0, 120);
+      const name = base && base !== '.' && base !== '..' ? base : 'file';
       u = { path: path.join(dir, name), bytes: 0 };
       v.uploads.set(m.id, u);
-      const gone = u.path;
-      setTimeout(() => fs.rmSync(path.dirname(gone), { recursive: true, force: true }), UPLOAD_KEEP_MS).unref();
+      // Its own temp folder goes, never a folder worked out from the name.
+      setTimeout(() => fs.rmSync(dir, { recursive: true, force: true }), UPLOAD_KEEP_MS).unref();
     }
     const buf = Buffer.from(m.data, 'base64');
     if (u.bytes + buf.length > UPLOAD_MAX) throw new Error(`Files up to ${UPLOAD_MAX / 1024 / 1024} MB.`);
@@ -2623,6 +2637,7 @@ const tabTasks: Map<string, Map<string, TabTask>> = (() => {
     return new Map();
   }
 })();
+const writeTabTasks = savedWhole(TAB_TASKS_FILE);
 let saveTimer: NodeJS.Timeout | null = null;
 function saveTabTasks() {
   if (saveTimer) return;
@@ -2630,7 +2645,7 @@ function saveTabTasks() {
     saveTimer = null;
     const o: Record<string, Record<string, TabTask>> = {};
     for (const [k, v] of tabTasks) o[k] = Object.fromEntries(v);
-    fs.promises.writeFile(TAB_TASKS_FILE, JSON.stringify(o), { mode: 0o600 }).catch(() => {});
+    writeTabTasks(JSON.stringify(o));
   }, 2_000);
   saveTimer.unref();
 }

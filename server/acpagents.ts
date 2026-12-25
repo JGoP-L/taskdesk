@@ -15,6 +15,7 @@
 // the service or a person gives. Pure, no imports with side effects. Tests: acpagents.test.ts.
 import type { LimitMark } from './fallback.ts';
 import { preferMedium, reasoningOf, type OptionChoice, type OptionDescriptor, type Traits } from '../web/modeloptions.ts';
+import { clip } from '../web/imagerefs.ts';
 
 export type AcpVendor = 'google' | 'amazon' | 'meta' | 'cursor' | 'github' | 'xai' | 'alibaba' | 'open';
 
@@ -55,6 +56,8 @@ export type AcpAgentSpec = {
   docs?: string;
   /** An API key the agent reads from this environment variable instead of a sign-in (KIRO_API_KEY, CURSOR_API_KEY, …). */
   keyEnv?: string;
+  /** Where to create the key, when different from the agent's docs. */
+  keyLink?: string;
   /** Sign-in files under the home. The run-as wrapper copies only these for `--shared-from` (deploy/taskdesk-as). */
   authFiles?: string[];
   /** `_meta` of a turn's session/new, session/load and session/resume (Grok: `yoloMode`, full access without asking for
@@ -146,7 +149,7 @@ export const AGENTS: AcpAgentSpec[] = [
     args: ['acp'],
     login: ['login'],
     status: ['status'],
-    hint: 'Cursor\'s coding agent with your Cursor plan (cursor-agent login).',
+    hint: 'Cursor\'s agent with your Cursor plan (cursor-agent login).',
     short: 'Sign in with your Cursor plan.',
     docs: 'https://cursor.com/docs/cli/acp',
     keyEnv: 'CURSOR_API_KEY',
@@ -166,10 +169,11 @@ export const AGENTS: AcpAgentSpec[] = [
     // A plain start signs in (a Google link, then a code) and stays open: the person types /quit after.
     login: [],
     fullAccessModes: ['yolo'],
-    hint: 'Google\'s Gemini CLI: sign in with your Google account or a Gemini API key.',
+    hint: 'For a personal Google account, use a Gemini API key from Google AI Studio or choose Google Antigravity.',
     short: 'Use a Gemini API key.',
     docs: 'https://geminicli.com',
     keyEnv: 'GEMINI_API_KEY',
+    keyLink: 'https://aistudio.google.com/apikey',
     limitMark: 'none',
     authFiles: ['.gemini/oauth_creds.json'],
   },
@@ -224,7 +228,7 @@ export const AGENTS: AcpAgentSpec[] = [
     path: [`${AGENTS_ROOT}/pi-acp/path`],
     // pi-acp without arguments is the ACP server itself (a terminal would only wait): --terminal-login starts pi.
     login: ['--terminal-login'],
-    hint: 'The Pi coding agent through its ACP adapter (start pi and type /login).',
+    hint: 'The Pi agent through its ACP adapter (start pi and type /login).',
     short: 'Bring any model.',
     docs: 'https://github.com/svkozak/pi-acp',
     // pi-acp drops the error: the turn ends without a word of it.
@@ -290,6 +294,20 @@ export const AGENT_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const wrapperMode = (id: string) => `acp-${id}` as const;
 export const WRAPPER_MODES = AGENTS.map((a) => wrapperMode(a.id));
 
+/**
+ * Gemini CLI keeps a saved Google sign-in (`security.auth.selectedType`) over its key and then does not start (#5801).
+ * With a key Dreamshift supplies it starts on the key (GEMINI_CLI_AUTH_OVERRIDE; deploy/taskdesk-as sets the same on a
+ * shared server), and `authenticate` right after `initialize` (keyAuth) saves the key as its choice: it reads the
+ * override only once, and its settings again for a session in another folder or 10 s later. Antigravity takes the same
+ * key and keeps its own way.
+ */
+const geminiKey = (spec: AcpAgentSpec | null | undefined, key?: Record<string, string>) => spec?.id === 'gemini' && !!key?.GEMINI_API_KEY;
+export function agentAuthEnv(spec: AcpAgentSpec, key?: Record<string, string>): Record<string, string> {
+  return geminiKey(spec, key) ? { ...key, GEMINI_CLI_AUTH_OVERRIDE: 'gemini-api-key' } : key ?? {};
+}
+/** The params of the `authenticate` after `initialize` that keeps the agent on the key it started with, or null. */
+export const keyAuth = (spec: AcpAgentSpec | null | undefined, key?: Record<string, string>) => (geminiKey(spec, key) ? { methodId: 'gemini-api-key' } : null);
+
 /** The environment an agent starts with on top of the person's (its fixed env and PATH folders). */
 export function agentEnv(spec: AcpAgentSpec, basePath: string): Record<string, string> {
   return { ...(spec.env ?? {}), ...(spec.path?.length ? { PATH: [...spec.path, basePath].filter(Boolean).join(':') } : {}) };
@@ -315,7 +333,7 @@ export type AcpSession = { sessionId?: string; configOptions?: AcpConfigOption[]
 const MAX_OPTIONS = 16;
 const MAX_CHOICES = 64;
 const MAX_ID = 128;
-const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const text = (v: unknown, max: number) => (typeof v === 'string' ? clip(v.trim(), max) : '');
 const okId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= MAX_ID && v === v.trim();
 
 /** The values of a select option, groups flattened (T3's flattenSelectChoices). */
@@ -469,6 +487,33 @@ export function fullAccessCalls(s: AcpSession, sessionId: string, spec: Pick<Acp
   } else if (s.modes?.availableModes?.length) {
     const pick = wanted.find((m) => s.modes!.availableModes!.some((x) => x.id === m));
     if (pick && s.modes.currentModeId !== pick) calls.push({ method: 'session/set_mode', params: { sessionId, modeId: pick } });
+  }
+  return calls;
+}
+
+/**
+ * The calls that take a session out of full access again, for a Bot held to its level (runner.ts `acpTurn`): a session
+ * resumed from a turn that set it may still be there. The spec's settings go to another value they take, a full-access
+ * mode to `default` or else the first mode that is neither full access nor read only. Nothing when it is not in full
+ * access. Then the agent asks before each call, and the turn's guard answers (pure).
+ */
+export function askingCalls(s: AcpSession, sessionId: string, spec: Pick<AcpAgentSpec, 'fullAccess' | 'fullAccessModes'>): AcpCall[] {
+  const calls: AcpCall[] = [];
+  for (const [id, value] of Object.entries(spec.fullAccess ?? {})) {
+    const o = (s.configOptions ?? []).find((x) => x.id === id);
+    if (!o || o.currentValue !== value) continue;
+    const other = o.type === 'boolean' ? !value : choicesOf(o).map((c) => c.value).find((v) => v !== value);
+    if (other !== undefined && takes(o, other)) calls.push({ method: 'session/set_config_option', params: { sessionId, configId: id, value: other } });
+  }
+  const full = fullModes(spec);
+  const asking = (ids: string[]) => (ids.includes('default') ? 'default' : ids.find((m) => !full.includes(m) && !READ_ONLY_MODES.includes(m)));
+  const modeOpt = (s.configOptions ?? []).find((o) => o.category === 'mode' && o.type === 'select' && !(spec.fullAccess && o.id in spec.fullAccess));
+  if (modeOpt) {
+    const pick = typeof modeOpt.currentValue === 'string' && full.includes(modeOpt.currentValue) ? asking(choicesOf(modeOpt).map((c) => c.value)) : undefined;
+    if (pick) calls.push({ method: 'session/set_config_option', params: { sessionId, configId: modeOpt.id, value: pick } });
+  } else if (s.modes?.currentModeId && full.includes(s.modes.currentModeId)) {
+    const pick = asking((s.modes.availableModes ?? []).map((m) => m.id));
+    if (pick) calls.push({ method: 'session/set_mode', params: { sessionId, modeId: pick } });
   }
   return calls;
 }

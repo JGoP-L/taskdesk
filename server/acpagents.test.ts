@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGENTS, AGENTS_ROOT, AGENT_ID, WRAPPER_MODES, agentEnv, agentSpec, antigravityModel, fullAccessCalls, learn, learnedOptions, lowReasoningCalls, modelCall, readOnlyCalls, readPlan, resumeWay, sessionModels, sessionOptions, traitCalls, withConfig, withInstructions, type AcpSession } from './acpagents.ts';
+import { AGENTS, AGENTS_ROOT, AGENT_ID, WRAPPER_MODES, agentAuthEnv, agentEnv, agentSpec, askingCalls, choicesOf, keyAuth, antigravityModel, fullAccessCalls, learn, learnedOptions, lowReasoningCalls, modelCall, readOnlyCalls, readPlan, resumeWay, sessionModels, sessionOptions, traitCalls, withConfig, withInstructions, type AcpSession } from './acpagents.ts';
 import { ENGINES, can } from './engines.ts';
 import { runAsCommand } from './runas.ts';
 import { AGENT_VENDOR, vendorOf } from '../web/vendors.ts';
@@ -280,6 +280,17 @@ test('fullAccessCalls: the agent\'s own setting, else a full-access mode the ses
   assert.deepEqual(fullAccessCalls({}, 's', agentSpec('goose')!), []);
 });
 
+test('askingCalls: a session still in full access (resumed) goes back to asking; one that asks stays', () => {
+  const kiroOn: AcpSession = { ...KIRO, configOptions: KIRO.configOptions!.map((o) => (o.id === 'autopilot' ? { ...o, currentValue: 'on' } : o)) };
+  assert.deepEqual(askingCalls(kiroOn, 's1', agentSpec('kiro')!).map((c) => c.params), [{ sessionId: 's1', configId: 'autopilot', value: 'off' }]);
+  assert.deepEqual(askingCalls(KIRO, 's1', agentSpec('kiro')!), []);
+  const yolo: AcpSession = { modes: { currentModeId: 'yolo', availableModes: [{ id: 'yolo' }, { id: 'autoEdit' }, { id: 'default' }] } };
+  assert.deepEqual(askingCalls(yolo, 's', agentSpec('gemini')!), [{ method: 'session/set_mode', params: { sessionId: 's', modeId: 'default' } }]);
+  assert.deepEqual(askingCalls({ modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'yolo' }] } }, 's', agentSpec('gemini')!), []);
+  const modeOpt: AcpSession = { configOptions: [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'bypassPermissions', options: [{ value: 'bypassPermissions' }, { value: 'plan' }, { value: 'ask' }] }] };
+  assert.deepEqual(askingCalls(modeOpt, 's', agentSpec('opencode')!).map((c) => c.params), [{ sessionId: 's', configId: 'mode', value: 'ask' }], 'not read only, not full access');
+});
+
 test('one-shots are read only: a read-only mode when listed; goose (acts without asking) gets none', () => {
   const planOpt: AcpSession = { configOptions: [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default' }, { value: 'plan' }, { value: 'yolo' }] }] };
   assert.deepEqual(readOnlyCalls(planOpt, 's'), [{ method: 'session/set_config_option', params: { sessionId: 's', configId: 'mode', value: 'plan' } }]);
@@ -348,6 +359,15 @@ test('probe: one session tells signed in and the models, and the options are lea
   assert.equal(out.signedOut, true);
   delete process.env.TASKDESK_ACP_OPENCODE_BIN;
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('Gemini CLI: a key Dreamshift supplies wins over a saved Google sign-in (#5801)', () => {
+  const gemini = agentSpec('gemini')!;
+  const key = { GEMINI_API_KEY: 'k' };
+  assert.deepEqual(agentAuthEnv(gemini, key), { ...key, GEMINI_CLI_AUTH_OVERRIDE: 'gemini-api-key' });
+  assert.deepEqual(keyAuth(gemini, key), { methodId: 'gemini-api-key' });
+  assert.equal(keyAuth(gemini, undefined), null);
+  assert.equal(keyAuth(null, key), null);
 });
 
 test('Antigravity maps a legacy model variant to its ACP model and effort', () => {
@@ -448,4 +468,15 @@ test('acpSpawn puts the CLI folder first on PATH when a companion node sits besi
     else process.env.TASKDESK_DATA = was.DATA;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('ACP model and option names cut at their limit keep whole characters', () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const name = `${'a'.repeat(79)}\u{1F600}tail`;
+  const sm = sessionModels({ models: { availableModels: [{ modelId: 'm1', name }] } });
+  assert.equal(sm.models[0].label, 'a'.repeat(79));
+  const choices = choicesOf({ id: 'mode', type: 'select', options: [{ value: 'v1', name, description: `${'d'.repeat(299)}\u{1F600}tail` }] });
+  assert.equal(choices[0].name, 'a'.repeat(79));
+  assert.equal(choices[0].description, 'd'.repeat(299));
+  assert.ok(!lone.test(JSON.stringify(choices)), JSON.stringify(choices));
 });
