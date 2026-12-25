@@ -253,6 +253,7 @@ test('the phone reads, adds and changes issues, manages groups and imports (Sett
   for (const [m, p] of [
     ['POST', '/api/issues/groups'],
     ['POST', '/api/issues/groups/g1'],
+    ['POST', '/api/issues/groups/restore'],
     ['DELETE', '/api/issues/groups/g1'],
     ['DELETE', '/api/issues/TAS-2'],
     ['POST', '/api/issues/labels'],
@@ -548,6 +549,13 @@ test('an export file for Import may be as large as the import route reads; other
   assert.equal(bodyLimitOf('/api/passwords/vault'), 1024 * 1024);
   assert.equal(bodyLimitOf('/api/site-logins/vault'), 1024 * 1024);
   assert.equal(bodyLimitOf('/api/upload'), 50 * 1024 * 1024);
+});
+
+test('a to-do CSV may be as large as its import route reads; other to-do requests stay small', async () => {
+  const { bodyLimitOf } = await import('./mobile.ts');
+  assert.equal(bodyLimitOf('/api/issues/import/csv'), 8 * 1024 * 1024);
+  assert.equal(bodyLimitOf('/api/issues/import/linear'), 1024 * 1024);
+  assert.equal(bodyLimitOf('/api/issues'), 1024 * 1024);
 });
 
 test('Settings parity: the phone sets a connected computer up for the vaults', () => {

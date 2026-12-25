@@ -448,6 +448,34 @@ test('proxyShare reports malformed HTTP responses as upstream errors instead of 
   }
 });
 
+test('proxyShare: the time limit is for the app\'s first answer, a stream that goes quiet later stays open', async (t) => {
+  const request = http.request;
+  // The real request with 250 ms instead of 30 s.
+  t.mock.method(http, 'request', (opts: http.RequestOptions, cb: (res: http.IncomingMessage) => void) => request({ ...opts, timeout: 250 }, cb));
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/silent') return;
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: 1\n\n');
+    setTimeout(() => res.end('data: 2\n\n'), 1000);
+  });
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+  const share = createShare({ port: (upstream.address() as { port: number }).port, label: 'Events', owner: 'alice' });
+  const front = http.createServer((req, res) => proxyShare(req, res, share, req.url || '/', '', { prefix: false }));
+  await new Promise<void>((r) => front.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(front.address() as { port: number }).port}`;
+  try {
+    const silent = await fetch(`${base}/silent`);
+    assert.equal(silent.status, 504);
+    assert.equal(silent.headers.get('x-taskdesk-share-error'), 'timeout');
+    const events = await fetch(`${base}/events`);
+    assert.equal(events.status, 200);
+    assert.equal(await events.text(), 'data: 1\n\ndata: 2\n\n');
+  } finally {
+    front.close();
+    upstream.close();
+  }
+});
+
 test('proxyShare reports closed ports with x-taskdesk-share-error: not_listening', async () => {
   const tmp = net.createServer();
   await new Promise<void>((r) => tmp.listen(0, '127.0.0.1', r));
@@ -463,6 +491,26 @@ test('proxyShare reports closed ports with x-taskdesk-share-error: not_listening
     assert.equal(await res.text(), `Nothing is listening on port ${deadPort}.`);
   } finally {
     front.close();
+  }
+});
+
+test('proxyShare reaches a server that listens only on ::1 (Vite, recent Node)', async () => {
+  const upstream = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => res.end(req.method === 'POST' && req.url === '/v6' && body === 'hi' ? 'got it' : 'wrong request'));
+  });
+  await new Promise<void>((r) => upstream.listen(0, '::1', r));
+  const share = createShare({ port: (upstream.address() as { port: number }).port, label: 'Vite', owner: 'alice' });
+  const front = http.createServer((req, res) => proxyShare(req, res, share, req.url || '/', '', { prefix: false }));
+  await new Promise<void>((r) => front.listen(0, '127.0.0.1', r));
+  try {
+    const res = await fetch(`http://127.0.0.1:${(front.address() as { port: number }).port}/v6`, { method: 'POST', body: 'hi' });
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), 'got it');
+  } finally {
+    front.close();
+    upstream.close();
   }
 });
 

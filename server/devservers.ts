@@ -254,8 +254,24 @@ export async function portAnswers(port: number, timeout = 1000): Promise<boolean
   return (await at('127.0.0.1')) || (await at('::1'));
 }
 
-async function freePort(from: number): Promise<number | null> {
-  for (let p = from; p < Math.min(65535, from + 100); p++) if (!(await portAnswers(p, 300))) return p;
+/** Whether another running dev server was given this port: while it boots, nothing answers there yet. */
+async function portGiven(port: number, unit: string): Promise<boolean> {
+  for (const e of load()) if (e.port === port && e.unit !== unit && (await running(e))) return true;
+  return false;
+}
+
+// A shared server waits for taskdesk-as before put(entry). Claim the port without yielding after the last check.
+const reservedPorts = new Set<number>();
+async function reservePort(port: number, unit: string, autoPort: boolean, timeout?: number): Promise<boolean> {
+  if (await portAnswers(port, timeout)) return false;
+  if (autoPort && (await portGiven(port, unit))) return false;
+  if (reservedPorts.has(port)) return false;
+  reservedPorts.add(port);
+  return true;
+}
+
+async function reserveNextPort(from: number, unit: string): Promise<number | null> {
+  for (let p = from; p < Math.min(65535, from + 100); p++) if (await reservePort(p, unit, true, 300)) return p;
   return null;
 }
 
@@ -273,18 +289,23 @@ async function running(e: DevEntry): Promise<boolean> {
   return e.pid ? pidAlive(e.pid) : unitActive(e.unit);
 }
 
+/** Signals a dev server's whole process group (0 only asks); false when nothing of it is left. */
+const signalGroup = (pid: number, sig: NodeJS.Signals | 0) => {
+  try {
+    process.kill(-pid, sig);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 async function stopEntry(e: DevEntry) {
   if (e.pid) {
-    try {
-      process.kill(-e.pid, 'SIGTERM');
-    } catch {
-      // gone already
-    }
-    for (let i = 0; i < 50 && pidAlive(e.pid); i++) await new Promise((r) => setTimeout(r, 100));
-    try {
-      if (pidAlive(e.pid)) process.kill(-e.pid, 'SIGKILL');
-    } catch {
-      // gone
+    // The group, not its first process: a wrapper (npm, a script) can be gone while the server it started still
+    // holds the port. After SIGKILL a moment too, so a restart finds the port free.
+    for (const [sig, tries] of [['SIGTERM', 50], ['SIGKILL', 10]] as const) {
+      if (!signalGroup(e.pid, sig)) break;
+      for (let i = 0; i < tries && signalGroup(e.pid, 0); i++) await new Promise((r) => setTimeout(r, 100));
     }
   } else {
     await stopRunAs(e.unit).catch((err) => console.log(`[devservers] stop ${e.unit}: ${(err as Error).message}`));
@@ -371,57 +392,63 @@ export async function startDevServer(task: Task, name: string, waitMs = 45_000):
     for (const o of others) if (await running(o)) activeCount++;
     if (activeCount >= MAX_TASK_SERVERS) throw new DevError(429, `This chat already has ${MAX_TASK_SERVERS} running dev servers. Stop one first.`);
     let port = c.port;
-    if (port && (await portAnswers(port))) {
+    if (port && !(await reservePort(port, unit, c.autoPort))) {
       if (!c.autoPort) return { ok: false, name, url: null, port, error: `Port ${port} is already in use by another process. Stop it, or set "autoPort": true.` };
-      const p = await freePort(port + 1);
+      const p = await reserveNextPort(port + 1, unit);
       if (!p) return { ok: false, name, url: null, port, error: `No free port after ${port}.` };
       port = p;
     }
-    let shared: string | null = null;
+    let entry: DevEntry;
     try {
-      shared = c.url ? null : devShare(task, name, port, { create: true });
-    } catch (e) {
-      return { ok: false, name, url: null, port: port ?? null, error: (e as Error).message };
-    }
-    const url = shared ?? devUrl(c, port);
-    // A server's own expose command (TASKDESK_PREVIEW_COMMAND), when it names one; none by default.
-    const expose = (isServer() && port && previewCommand()) || undefined;
-    const script = devScript(c, port, { expose, root: launch.root });
-    const entry: DevEntry = { taskId: task.id, name, unit, port, url, root: launch.root, startedAt: Date.now() };
-    if (owner) {
-      const code = await new Promise<number | null>((resolve) => {
-        let err = '';
-        const child = runAs(owner, 'dev', ['-c', script], { cwd: launch.root, unit, tmp: tmpKeyForTask(task.id) });
-        child.stdout?.resume();
-        child.stderr?.on('data', (d: Buffer) => (err += d.toString()));
-        child.once('error', () => resolve(-1));
-        child.once('exit', (code) => {
-          if (code) console.log(`[devservers] start ${unit}: ${err.trim()}`);
-          resolve(code);
-        });
-      });
-      if (code !== 0) return { ok: false, name, url, port: port ?? null, error: 'The server could not be started.', log: await devLogs(unit, 40) };
-    } else {
-      fs.mkdirSync(LOGS(), { recursive: true });
-      const fd = fs.openSync(path.join(LOGS(), `${unit}.log`), 'w');
-      const env = cleanEnv();
-      delete env.TASKDESK_TASK_KEY;
-      delete env.TASKDESK_TASK; // not ended with the task's session (cleanup.ts); Dreamshift stops it with the task
-      let child: ReturnType<typeof spawn>;
+      let shared: string | null = null;
       try {
-        child = spawn('/bin/bash', ['-lc', script], { cwd: launch.root, env, detached: true, stdio: ['ignore', fd, fd] });
-      } finally {
-        fs.closeSync(fd);
+        shared = c.url ? null : devShare(task, name, port, { create: true });
+      } catch (e) {
+        return { ok: false, name, url: null, port: port ?? null, error: (e as Error).message };
       }
-      const spawnError = await new Promise<Error | null>((resolve) => {
-        child.once('spawn', () => resolve(null));
-        child.once('error', resolve);
-      });
-      if (spawnError) return { ok: false, name, url, port: port ?? null, error: 'The server could not be started.', log: spawnError.message };
-      child.unref();
-      entry.pid = child.pid;
+      const url = shared ?? devUrl(c, port);
+      // A server's own expose command (TASKDESK_PREVIEW_COMMAND), when it names one; none by default.
+      const expose = (isServer() && port && previewCommand()) || undefined;
+      const script = devScript(c, port, { expose, root: launch.root });
+      entry = { taskId: task.id, name, unit, port, url, root: launch.root, startedAt: Date.now() };
+      if (owner) {
+        const code = await new Promise<number | null>((resolve) => {
+          let err = '';
+          const child = runAs(owner, 'dev', ['-c', script], { cwd: launch.root, unit, tmp: tmpKeyForTask(task.id) });
+          child.stdout?.resume();
+          child.stderr?.on('data', (d: Buffer) => (err += d.toString()));
+          child.once('error', () => resolve(-1));
+          child.once('exit', (code) => {
+            if (code) console.log(`[devservers] start ${unit}: ${err.trim()}`);
+            resolve(code);
+          });
+        });
+        if (code !== 0) return { ok: false, name, url, port: port ?? null, error: 'The server could not be started.', log: await devLogs(unit, 40) };
+      } else {
+        fs.mkdirSync(LOGS(), { recursive: true });
+        const fd = fs.openSync(path.join(LOGS(), `${unit}.log`), 'w');
+        const env = cleanEnv();
+        delete env.TASKDESK_TASK_KEY;
+        delete env.TASKDESK_TASK; // not ended with the task's session (cleanup.ts); Dreamshift stops it with the task
+        let child: ReturnType<typeof spawn>;
+        try {
+          child = spawn('/bin/bash', ['-lc', script], { cwd: launch.root, env, detached: true, stdio: ['ignore', fd, fd] });
+        } finally {
+          fs.closeSync(fd);
+        }
+        const spawnError = await new Promise<Error | null>((resolve) => {
+          child.once('spawn', () => resolve(null));
+          child.once('error', resolve);
+        });
+        if (spawnError) return { ok: false, name, url, port: port ?? null, error: 'The server could not be started.', log: spawnError.message };
+        child.unref();
+        entry.pid = child.pid;
+      }
+      put(entry);
+    } finally {
+      if (port) reservedPorts.delete(port);
     }
-    put(entry);
+    const { url } = entry;
     if (!port) return { ok: true, name, url, port: null };
     const until = Date.now() + waitMs;
     while (Date.now() < until) {
