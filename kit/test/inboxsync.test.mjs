@@ -33,6 +33,14 @@ test('parseAddress and stripQuoted', () => {
   assert.equal(s.stripQuoted('a\n> quoted\nb'), 'a\nb')
 })
 
+test('Gmail keeps answers to alternating quoted questions, not text after a full quote', () => {
+  for (const header of ['On Monday Jane wrote:', 'Am Montag schrieb Jane <\njane@example.com>:']) {
+    const reply = tail => s.stripQuoted(`See below.\n${header}\n\n${tail}`)
+    assert.equal(reply('> Which day?\nFriday.\n> What time?\n10 am.\nUnsubscribe'), 'See below.\nFriday.\n10 am.')
+    assert.equal(reply('> Which day?\n> What time?\nUnsubscribe'), 'See below.')
+  }
+})
+
 test('stripQuoted: a quote line that Gmail wrapped onto two lines goes with the quote', () => {
   assert.equal(s.stripQuoted('Thanks, that works for me.\n\nOn Tue, Nov 18, 2026 at 10:15 AM Jane Weber <jane.weber@example.com>\nwrote:\n\n> Does Thursday work?'), 'Thanks, that works for me.')
   assert.equal(s.stripQuoted('Passt.\n\nAm Di., 18. Nov. 2026 um 10:15 Uhr schrieb Jane Weber <\njane.weber@example.com>:\n\n> Geht Donnerstag?'), 'Passt.')

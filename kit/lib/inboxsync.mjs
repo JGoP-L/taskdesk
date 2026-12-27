@@ -356,13 +356,28 @@ export function stripQuoted(text) {
   const out = []
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i]
-    if (QUOTE_HEAD.test(l)) break
+    const single = QUOTE_HEAD.test(l)
     // Gmail wraps its plain text at about 76 characters, so a long "On … Jane Weber <jane@…>" ends on the next line
     // ("wrote:"). Only with an address in it: "On second thought," then "I wrote:" is the person's own text. And not
     // when the next line is itself quoted ("> wrote:"): that line goes, and the one before it stays.
     const next = (lines[i + 1] ?? '').trim()
     const two = `${l.trimEnd()} ${next}`
-    if (/^\s*(On|Am)\s/.test(l) && !next.startsWith('>') && /@/.test(two) && QUOTE_HEAD.test(two)) break
+    const wrapped = /^\s*(On|Am)\s/.test(l) && !next.startsWith('>') && /@/.test(two) && QUOTE_HEAD.test(two)
+    if (single || wrapped) {
+      // A single block of quoted mail can be followed by a list footer. Only keep repeated question/answer pairs.
+      const answers = []
+      let k = i + (single ? 1 : 2)
+      while (k < lines.length) {
+        if (!lines[k].trim()) { k++; continue }
+        if (!/^>\s*[^>\s].*[?？؟]$/u.test(lines[k].trim())) break
+        const answer = lines[k + 1]?.trim()
+        if (!answer || /^(?:>|--|unsubscribe\b|abbestellen\b)/i.test(answer)) break
+        answers.push(answer)
+        k += 2
+      }
+      if (answers.length >= 2) out.push(answers.join('\n'))
+      break
+    }
     if (/^\s*-{2,}\s*(Original Message|Ursprüngliche Nachricht)\s*-{2,}/i.test(l)) break
     if (outlookHeadAt(lines, i)) {
       // The line of underscores that Outlook puts above the header goes with it.
