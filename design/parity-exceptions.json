@@ -80,7 +80,7 @@
       "Use {sites}?"
     ],
     "decision": "Main interface review 2026-12-16, exc-phone-keys / approval.connector",
-    "review": "2026-12-21 (several accounts for every connector): Rename on connector rows and one rule for a second account on web, iPhone and Android alike; unlinked grants and the shared approval of sealed credentials are unchanged."
+    "review": "2026-12-28 (#7735, connector name stores): the kit's rename moves and its remove drops what it keeps by a connector's name (gateway login, signins.json, kept tool list, ms365 folder), and the remove route drops a failed sign-in; which devices approve sealed credentials or sign unlinked grants is unchanged on every client."
   },
   "interface.approval.sms": {
     "on": [
@@ -195,7 +195,7 @@
       "PairPhone"
     ],
     "decision": "TAS-298 Tailscale removal 2026-12-17: ⇧I Phone app QR dialog stays computer-only for the Taskdesk network phone join code; phones add another phone in Settings › Environments › Taskdesk network",
-    "review": "2026-12-19 (#5144): only the iPhone project folder and target rename; GET /api/mobile/pair still only returns the network phone join code for the computer's QR dialog, and phones add another phone in Settings › Environments › Add › Add phone."
+    "review": "2026-12-28 (#8457): only the Escape handling in web/App.tsx and web/Environments.tsx changed (escUsed); GET /api/mobile/pair and the ⇧I QR dialog are unchanged, and phones still add another phone in Settings › Environments › Add › Add phone."
   },
   "settings.places.disconnect-web": {
     "on": [
@@ -241,7 +241,7 @@
       "leaveDemo"
     ],
     "decision": "Previously approved in settings.actions.json at 1d3cab0e2",
-    "review": "2026-12-20 (demo bar on iOS 26.1+): the iPhone shows Leave the demo as a tab bar accessory; only the phone apps pair with the built-in demo as a server entry and keep its Leave the demo row in Settings › Environments."
+    "review": "2026-12-28 (Duo test fixes): the iPhone now adds its tab bar accessory for Leave the demo only while in the demo, outside it the tab view has no accessory slot at all; the demo is still only in the phone apps, which keep its Leave the demo row in Settings › Environments."
   },
   "settings.care.update-computer": {
     "on": [
@@ -257,7 +257,7 @@
       "Load it now"
     ],
     "decision": "Previously approved in settings.actions.json at 1d3cab0e2",
-    "review": "2026-12-23 (shared chats notice): the watch hit is only web/App.tsx's import from serverinfo.ts; Update Now and Restart to update are unchanged on the desktop app and the web page, the phone apps still update through their store."
+    "review": "2026-12-28 (Linux AppImage download timeouts): only adds idle and overall download timeouts in electron/updater.cjs so stalled Linux AppImage downloads abort and clear busy; Update Now and Restart to update are unchanged on the desktop app and the web page, and the phone apps still update through their store."
   },
   "settings.notifications.system-sound": {
     "on": [

@@ -169,7 +169,7 @@ export type Task = {
    *  `judgeStop`). If the service restarts while this is set and recent, `recover()` runs that check again instead of
    *  leaving the chat waiting. Cleared once the check finishes, or when a turn starts or the task leaves Working. */
   judgingStop?: number | null;
-  /** Dreamshift's notes for the agent's next turn (streams.ts: a part was split off while it was idle). */
+  /** Dreamshift's notes for the agent (overlap.ts `tell`): taken at its next step while it works, else with its next turn. */
   notes?: string[];
   /** Messages no session read: a turn found no usable Claude account (all at their limit), so none started. The next
    *  turn (the one after the limit) hands them to the agent first (runner.ts runTurn). `evIds`: their chat events. */
@@ -191,8 +191,9 @@ export type Task = {
    * pass, null (for good) after one that cannot or in the failed-turn wait, until a turn runs there again. */
   providerRetryAt?: Record<string, number | null> | null;
   /** The subscription (provider and model) the task ran on before it moved because of a usage limit: it goes back as
-   * soon as that subscription has room again (returnFromLimit in runner.ts). `until` is Claude's reset on a single-user
-   * computer. A model picked when the task is not at a limit clears it. */
+   * soon as that subscription has room again (returnFromLimit in runner.ts). `until` (only Claude on a single-user
+   * computer): the reset, a failed turn's cooldown, or an hour after the move (`returnAt` in runner.ts). A model
+   * picked when the task is not at a limit clears it. */
   limitFrom?: { provider: string; model: string; until?: number } | null;
   /** Automatic model routing (modelroute.ts): on while set. A model the person picks by hand clears it. */
   route?: Route | null;
@@ -256,7 +257,8 @@ export type Task = {
   approval?: string | null;
   /** When the decision stack's waiting picks go to the agent (stackflow.ts): kept across a restart. */
   stackDue?: number | null;
-  /** The open to-dos of the newest done card (`i`: its index on the card), kept by addEvent/patchEvent (syncTodos).
+  /** The open to-dos of the done card whose to-dos count (`todoCardOf`; `i`: its index on the card), kept by
+   *  addEvent/patchEvent (syncTodos).
    *  They stay after Archive. They are issues of the person too (issues.ts `syncCardTodos`, the To-dos page); older
    *  phone apps read them from here. */
   openTodos?: OpenTodo[];
@@ -379,6 +381,7 @@ export type { SiteBlockedProposal } from './siteblock.ts';
 import type { SiteBlockedProposal } from './siteblock.ts';
 import { homeData } from './datahome.ts';
 import { writeAtomic } from './writeatomic.ts';
+import { urlChar, urlEnd } from '../web/urlfind.ts';
 
 /** The cards of hardsites.ts: a sign-in that waits (risky-login) or a hint (hard-site). */
 export type HardSiteProposal =
@@ -413,7 +416,7 @@ export type ChatEvent = { id: string; at: number; hidden?: 'rewound' | 'cancelle
   /** A decision stack (stack.ts, docs/cards.md "Decision stack"): many prepared decisions the person goes through one after the other. */
   | ({ kind: 'stack' } & Stack)
   | { kind: 'ask'; question: string; context?: string; options: Option[]; /** the person may tick several options and send them together (else one choice) */ multi?: boolean; /** more questions on the same card, one page each (web/multiask.ts) */ more?: { question: string; options: Option[]; multi?: boolean }[]; /** a small next-step box: one action and Not now (ask_user `offer`) */ offer?: boolean; /** the card asks for a written answer: a text field first, options below as suggestions */ input?: { placeholder?: string }; /** a small form in the card: values only the person has (ask_user `fields`) */ fields?: CardField[]; links: Link[]; commands: Command[]; media?: string[]; /** questions on the card and their answers (cardqa.ts) */ qa?: CardQuestion[]; answered?: boolean; /** the orchestrator answered it, not the person (they never saw it): the card says "Answered by Dreamshift" */ byOrchestrator?: boolean; /** server mode: a sign-in page for the live view */ browser?: string; /** a passkey OK on a page of another site, opened in-app (approval.ts) */ approval?: Approval; /** Dreamshift checks by itself whether the step worked and then answers the card (cardwatch.ts) */ watch?: CardWatch; proposal?: Proposal; /** A proposal's option the person picked (its index): the folded card shows its label (web/dock.ts foldLine) */ chosen?: number; /** A tickbox under the options (a blocked-site card's Report to Dreamshift, siteblock.ts): the person's own click sets it (`card-tick`) */ tick?: { label: string; on: boolean; hint?: string }; /** An agent's issue text for GitHub (bugreport.ts offerDraft): Dreamshift answers its Send (the person's approval) */ report?: string; /** ask_user: the orchestrator still decides whether it answers in the person's place; not shown as waiting yet */ deciding?: boolean; /** The agent closed it because it no longer applies (close_question, a done report): why */ closed?: string; /** Mac commands approved but not done: index → queued (waits for the Mac) or running */ mac?: Record<number, { state: 'queued' | 'running'; by: string }>; /** run_on_mac's "Waits for your computer" card: its one job's result answers it, whatever the exit code */ macJob?: boolean; /** Put up by a fresh scheduled run (WorkflowJob.fresh): its session; an answer goes on there (Task.freshCards) */ freshSession?: string; /** The sign-ins Dreamshift itself started after the move from the person's computer (movedsignin.ts): the card's text field takes Claude's code, GitHub finishes by itself */ signIn?: MovedSignIn }
-  | { kind: 'done'; summary: string; links: Link[]; media?: string[]; /** questions on the next steps and their answers (cardqa.ts) */ qa?: CardQuestion[]; nextSteps?: NextStep[]; /** The next steps are alternatives (report_done `one_of`): no tick boxes, one is started. */ oneOf?: true; todos?: Todo[]; chosen?: number; /** Remind steps (indices) already set from this card: they are not offered again and a second click makes no second reminder. */ reminded?: number[]; /** Several next steps picked at once (chosen is the first of them). */ chosenMany?: number[]; newTaskIds?: string[]; newTaskId?: string; /** The person sent the Bot back to Bots without picking a step: the card is no longer open (why) */ closed?: string }
+  | { kind: 'done'; summary: string; links: Link[]; media?: string[]; /** questions on the next steps and their answers (cardqa.ts) */ qa?: CardQuestion[]; nextSteps?: NextStep[]; /** The next steps are alternatives (report_done `one_of`): no tick boxes, one is started. */ oneOf?: true; todos?: Todo[]; chosen?: number; /** Remind steps (indices) already set from this card: they are not offered again and a second click makes no second reminder. */ reminded?: number[]; /** Several next steps picked at once (chosen is the first of them). */ chosenMany?: number[]; newTaskIds?: string[]; newTaskId?: string; /** The person sent the Bot back to Bots without picking a step: the card is no longer open (why) */ closed?: string; /** report_done: the orchestrator still decides whether the work is done; not shown as open yet */ deciding?: boolean; /** The orchestrator said the work is not done (closed "Not done yet."): its to-dos never become issues */ turnedBack?: true }
   | ({ kind: 'orchestrator'; action: 'continue' | 'answer' | 'escalate'; text: string; reason?: string } & StepNoteFields)
   /** `askId`/`index`: the question card and the command on it that this run belongs to. */
   | ({ kind: 'command'; label: string; command: string; exitCode: number | null; secret?: boolean; output?: string; askId?: string; index?: number; where?: 'mac'; approvedBy?: string } & StepNoteFields)
@@ -424,7 +427,7 @@ export type ChatEvent = { id: string; at: number; hidden?: 'rewound' | 'cancelle
   | ({ kind: 'compact'; summary?: string; before: number; after?: number; trigger: 'manual' | 'auto' } & StepNoteFields)
   /** Something done to the task without a chat message (activity.ts): a quiet one-line row. `ref`: the other task it
    *  names (a split, a merge, the task whose agent did it); `who`: who did it, when it was not the task's own agent. */
-  | ({ kind: 'activity'; act: Act; text: string; ref?: { id: string; title: string }; who?: string; url?: string; label?: string; where?: 'local-browser' | 'preview' | 'browser'; title?: string; html?: string; folded?: boolean; /** widget: the shape a whole page shows in (web/widget.ts) */ aspect?: '16:9' | '4:3' | '2:1' | '1:1' } & Partial<ActivityItem>)
+  | ({ kind: 'activity'; act: Act; text: string; ref?: { id: string; title: string }; who?: string; url?: string; label?: string; where?: 'local-browser' | 'preview' | 'browser'; title?: string; html?: string; folded?: boolean; /** widget: the shape a whole page shows in (web/widget.ts) */ aspect?: '16:9' | '4:3' | '2:1' | '1:1'; /** the row of Back to Bots (activity.ts backToBotsRow) */ backToBots?: true } & Partial<ActivityItem>)
   | ({ kind: 'error'; text: string } & NoteFields)
   /** The printed result of a slash command Dreamshift answers itself (/context, /status, /usage, /todos, /agents; server/slashout.ts). */
   | { kind: 'slash'; name: string; text: string }
@@ -795,6 +798,14 @@ export type Undo = {
   remind?: NonNullable<Task['remindThen']> & { at: number };
   /** The reminder put away with this side chat when its main chat was archived. Gone once it leaves Archive. */
   sideReminder?: { at: number; then?: Task['remindThen'] };
+  /** Put away with another chat while at work or Stopped (`wasAtWork`): it comes back Stopped, with Resume, when that
+   *  other chat brings it back (`comeBack`: its main chat leaving Archive, its Inbox conversation back from Done). Gone
+   *  once it leaves Archive, also by a way of its own. */
+  stopped?: true;
+  /** The chat a reminder with follow-up work was split off into (`splitReminder`) and this chat's activity row that
+   *  says so: Undo (`restore`, the phones' `unremind`) deletes that chat while the row is still the last one here and
+   *  the chat still waits. Gone once used or with the next split. */
+  split?: { task: string; row: string };
 };
 
 /** The task's Undo record with `part` changed (an undefined key removes that part); undefined once nothing is left. */
@@ -864,7 +875,7 @@ export function updateTask(id: string, patch: Partial<Task>): Task | undefined {
   if (task.status === 'archived') {
     if (!wasArchived) task.archivedAt = now;
   } else delete task.archivedAt;
-  if (wasArchived && (task.status !== 'archived' || 'remindAt' in patch || wasOwner !== task.owner)) task.undo = undoWith(task, { sideReminder: undefined });
+  if (wasArchived && (task.status !== 'archived' || 'remindAt' in patch || wasOwner !== task.owner)) task.undo = undoWith(task, { sideReminder: undefined, stopped: undefined });
   if (!task.undo) delete task.undo;
   // Archiving a task with a schedule (or sending a standing Bot Back to Bots) puts its open cards away: the person
   // decided, and an archived workflow or idle Bot with an open card would stay under Needs input (viewOf in push.ts,
@@ -901,9 +912,16 @@ export function bringBackSideChats(mainId: string, since: number, restoreReminde
     const reminder = restoreReminders && s.undo?.sideReminder;
     // Match Undo on the main chat: once the scheduled time has passed, the follow-up stays canceled.
     const restored = reminder && reminder.at > Date.now() ? { remindAt: reminder.at, remindThen: reminder.then ?? null } : {};
-    updateTask(s.id, { status: 'input', pending: null, ...restored });
+    updateTask(s.id, { ...comeBack(s), ...restored });
   }
 }
+
+/** A chat put away together with another (a side chat with its main chat, an Inbox session with its conversation),
+ *  read before its `stop`: one at work, or already Stopped, keeps that in `undo.stopped`. */
+export const wasAtWork = (t: Pick<Task, 'busy' | 'status' | 'pending'>): true | undefined => (t.busy || t.status === 'working' || t.pending === 'stopped') || undefined;
+
+/** Such a chat out of Archive again: Stopped, with Resume, when its work was cut off, else idle. */
+export const comeBack = (t: Pick<Task, 'undo'>) => ({ status: 'input' as const, pending: t.undo?.stopped ? ('stopped' as const) : null });
 
 /** Undo or Restore that takes an archived main chat out of Archive: its side chats come back with the reminders they
  *  had (updateTask alone brings them back without). Call before the updateTask that leaves Archive. */
@@ -980,7 +998,9 @@ export function copyEvents(fromTask: string, toTask: string, beforeId: string) {
   const target = storedEvents(toTask);
   let lines = '';
   for (const ev of end < 0 ? list : list.slice(0, end)) {
-    const { uuid: _u, parentUuid: _p, sessionId: _s, queued: _q, sendingNow: _n, ...rest } = ev as ChatEvent & SessionRef;
+    // A card's approved command that waits for the computer (`mac`, macchannel.ts runQueued) runs once, in the chat it was
+    // approved in: the copy's card is open again, not approved.
+    const { uuid: _u, parentUuid: _p, sessionId: _s, queued: _q, sendingNow: _n, mac: _m, ...rest } = ev as ChatEvent & SessionRef & { mac?: unknown };
     const copy = { ...rest, id: randomUUID().slice(0, 12) } as ChatEvent;
     target.push(copy);
     noteEvent(toTask, copy);
@@ -1285,18 +1305,19 @@ function syncPrs(taskId: string, text: string) {
 
 /** The events whose links the task's agent produced: its text, its tools' input and output, its done card. */
 const AGENT_KINDS = new Set<ChatEvent['kind']>(['assistant', 'tool', 'done']);
-const LINK = /https:\/\/[^\s"'`<>()[\]{}\\|^]+/gi;
+const LINK = new RegExp(String.raw`https:\/\/${urlChar(String.raw`"'\x60<>()[\]{}\\|^`)}+`, 'giu');
 const LINKS_MAX = 1000;
 /** Per task, the https links its agent produced (linksIn): incoming webhooks send a delivery that names one into that
  *  task (taskForLinks in webhooks.ts). Memory only: built from the events on the first ask, kept in step after that. */
 const produced = new Map<string, Set<string>>();
 
-/** The https links in a text, each once: lower case, without the #fragment, trailing punctuation or slash. */
+/** The https links in a text, each once: lower case, without the #fragment, the signs after it (urlEnd in
+ *  web/urlfind.ts, as every link finder) or a trailing slash. */
 export function linksIn(text: string): string[] {
   if (!text.includes('https://')) return [];
   const out = new Set<string>();
   for (const m of text.matchAll(LINK)) {
-    const u = m[0].replace(/#.*$/, '').replace(/[.,;:!?*_'"]+$/, '').replace(/\/+$/, '').toLowerCase();
+    const u = urlEnd(m[0].replace(/#.*$/, ''), true).replace(/\/+$/, '').toLowerCase();
     if (u.length > 12) out.add(u);
   }
   return [...out];
@@ -1501,7 +1522,7 @@ export function patchEvent(taskId: string, eventId: string, fields: Record<strin
   syncPrs(taskId, JSON.stringify(fields));
   if (AGENT_KINDS.has(ev.kind)) syncLinks(taskId, JSON.stringify(fields));
   // `patch`: an update of an event already sent (a card answered or closed), not a new one (channels.ts sends only new ones).
-  emit({ type: 'event', taskId, event: ev, patch: true, rev: eventsVersion(taskId) });
+  emit({ type: 'event', taskId, event: ev, patch: true, fields, rev: eventsVersion(taskId) });
   if (ev.kind === 'ask' || ev.kind === 'stack') syncAsking(taskId);
   if (ev.kind === 'done' || 'hidden' in fields) syncTodos(taskId);
   if ((ev.kind === 'tool' && isPlanTool(ev.name)) || 'hidden' in fields) {
@@ -1636,16 +1657,16 @@ export function syncAsking(taskId: string) {
 }
 
 export type RecoveryScan = {
-  undecided: Extract<ChatEvent, { kind: 'ask' }>[];
+  undecided: Extract<ChatEvent, { kind: 'ask' | 'done' }>[];
   pendingVoice: Extract<ChatEvent, { kind: 'user' }>[];
 };
 
 function recoveryFromRows(rows: readonly ChatEvent[], checkCards: boolean, owner: string | undefined): RecoveryScan {
-  const undecided: Extract<ChatEvent, { kind: 'ask' }>[] = [];
+  const undecided: Extract<ChatEvent, { kind: 'ask' | 'done' }>[] = [];
   const pendingVoice: Extract<ChatEvent, { kind: 'user' }>[] = [];
   for (const row of rows) {
     if (row.hidden) continue;
-    if (checkCards && row.kind === 'ask' && row.deciding) undecided.push(row);
+    if (checkCards && (row.kind === 'ask' || row.kind === 'done') && row.deciding) undecided.push(row);
     if (row.kind !== 'user' || row.voice?.state !== 'pending') continue;
     const ev = normalizeEvent(row, owner);
     if (ev.kind === 'user') pendingVoice.push(ev);
@@ -1653,58 +1674,27 @@ function recoveryFromRows(rows: readonly ChatEvent[], checkCards: boolean, owner
   return { undecided, pendingVoice };
 }
 
-/** Top-level numeric `"at"` of a complete JSONL event line (0 for patch, truncated, or malformed lines).
- *  Order-independent (notes, steps, and activities put extra fields before `id`/`at`), ignores strings and nested objects. */
-function topLevelAt(line: string): number {
-  if (!line.startsWith('{') || !line.endsWith('}')) return 0;
-  let i = 1;
-  const n = line.length;
-  let depth = 1;
-  let expectKey = true;
-  while (i < n) {
-    const c = line.charCodeAt(i);
-    if (c === 32 || c === 9 || c === 13) { i++; continue; }
-    if (c === 34) {
-      const start = i + 1;
-      i++;
-      while (i < n) {
-        const ch = line.charCodeAt(i);
-        if (ch === 92) { i += 2; continue; }
-        if (ch === 34) break;
-        i++;
-      }
-      if (i >= n) return 0;
-      const isAtKey = depth === 1 && expectKey && i - start === 2 && line.charCodeAt(start) === 97 && line.charCodeAt(start + 1) === 116;
-      i++;
-      if (isAtKey) {
-        while (i < n && (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)) i++;
-        if (line.charCodeAt(i) !== 58) continue;
-        expectKey = false;
-        i++;
-        while (i < n && (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)) i++;
-        const numStart = i;
-        while (i < n && line.charCodeAt(i) >= 48 && line.charCodeAt(i) <= 57) i++;
-        const after = line.charCodeAt(i);
-        if (i > numStart && (after === 44 || after === 125 || after === 32 || after === 9 || after === 13)) {
-          return Number(line.slice(numStart, i));
-        }
-      }
-      continue;
+/** The `at` of the file's last complete event line (events are appended in order): read from the end, past a patch
+ *  or a line a crash cut off. 0 when none. */
+function lastLineAt(text: string): number {
+  for (let end = text.length; end > 0; ) {
+    const nl = text.lastIndexOf('\n', end - 1);
+    const line = text.slice(nl + 1, end);
+    end = nl < 0 ? 0 : nl;
+    try {
+      const rec = JSON.parse(line) as { at?: unknown; patch?: unknown };
+      if (rec.patch === undefined && typeof rec.at === 'number') return rec.at;
+    } catch {
+      // a line cut off by a crash, or the empty one after the last newline
     }
-    if (c === 123 || c === 91) { depth++; expectKey = c === 123; }
-    else if (c === 125 || c === 93) { depth--; expectKey = false; }
-    else if (depth === 1 && c === 58) expectKey = false;
-    else if (depth === 1 && c === 44) expectKey = true;
-    i++;
   }
   return 0;
 }
 
 function applyRecoveryLine(line: string, seen: Map<string, ChatEvent>, newest: { at: number }) {
   if (!line) return;
-  const at = topLevelAt(line);
-  if (at > newest.at) newest.at = at;
-  if (!line.includes('"ask"') && !line.includes('"stack"') && !line.includes('"voice"') && !line.includes('"patch"')) return;
+  // Cards, voice messages, their updates, and a done card the orchestrator still decided on (it opens after a restart).
+  if (!line.includes('"ask"') && !line.includes('"stack"') && !line.includes('"voice"') && !line.includes('"patch"') && !line.includes('"deciding":true')) return;
   let rec: Record<string, unknown>;
   try {
     rec = JSON.parse(line) as Record<string, unknown>;
@@ -1716,7 +1706,7 @@ function applyRecoveryLine(line: string, seen: Map<string, ChatEvent>, newest: {
     const ev = seen.get(rec.patch);
     if (ev && rec.fields && typeof rec.fields === 'object') Object.assign(ev, rec.fields);
     if (ev && Array.isArray(rec.unset)) for (const k of rec.unset) delete (ev as unknown as Record<string, unknown>)[String(k)];
-  } else if ((rec.kind === 'ask' || rec.kind === 'stack' || (rec.kind === 'user' && rec.voice)) && typeof rec.id === 'string' && !seen.has(rec.id)) {
+  } else if ((rec.kind === 'ask' || rec.kind === 'stack' || (rec.kind === 'user' && rec.voice) || (rec.kind === 'done' && rec.deciding === true)) && typeof rec.id === 'string' && !seen.has(rec.id)) {
     seen.set(rec.id, rec as unknown as ChatEvent);
   }
 }
@@ -1735,7 +1725,7 @@ function finalizeRecoveryScan(taskId: string, seen: Map<string, ChatEvent>, newe
     storedEvents(taskId, text);
   } else if (!events.has(taskId)) {
     askIndex.set(taskId, asks);
-    lastAt.set(taskId, Math.max(lastAt.get(taskId) ?? 0, newest.at));
+    lastAt.set(taskId, Math.max(lastAt.get(taskId) ?? 0, newest.at, lastLineAt(text)));
   }
   syncAsking(taskId);
   const res = recoveryFromRows(rows, checkCards, owner);

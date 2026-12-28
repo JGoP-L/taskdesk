@@ -13,6 +13,7 @@ import { viewOf } from '../web/view.ts';
 import { notifyPersonTask } from './push.ts';
 import { getPerson, isMultiplayer } from './people.ts';
 import { activity } from './activity.ts';
+import { clipDots } from '../shared/text/clip.ts';
 
 /** The replies of the card's two buttons (web/takeover.ts TEAMMATE_ALLOW, the phones' copies). */
 export const TEAMMATE_ALLOW = 'teammate-allow';
@@ -68,7 +69,7 @@ export function actsAsOwner(person: string, task: Pick<Task, 'owner' | 'bot' | '
 
 const nameOf = (id: string) => getPerson(id)?.name ?? id;
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-const cut = (t: string, n = 1500) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+const cut = (t: string, n = 1500) => clipDots(t, n);
 
 /** What the owner reads on the card: the text the teammate sent, or what their click would do. */
 export function heldText(task: Pick<Task, 'id'>, action: string, body: Record<string, unknown>): string {
@@ -143,6 +144,11 @@ export function holdRequest(ctx: Ctx, task: Task, action: string, body: Record<s
   // A chat that leaves Working or Later for Needs you gets its push from push.ts; one that waited already gets one here.
   if (before !== 'working' && before !== 'reminders') void notifyPersonTask(owner, task.id, `${who} wrote in “${task.title || 'your chat'}”`, 'Their message waits for your OK: open the chat to allow or decline it.', 'question').catch(() => {});
   return { ok: true, held: true, card: ev.id, text: `Sent to ${nameOf(owner)}: it reaches the agent once they allow it.` };
+}
+
+/** A handover (handover.ts moveTask): the open held messages wait for the new owner's OK now, since they would run as them. */
+export function moveHeldMessages(taskId: string, to: string): void {
+  for (const e of getEvents(taskId)) if (e.kind === 'ask' && e.proposal?.kind === 'teammate' && !e.answered && !e.closed) patchEvent(taskId, e.id, { proposal: { ...e.proposal, to } });
 }
 
 /** The owner's click on the card. Allow replays the request as it was sent (`replay`); Decline drops it. Only the owner's

@@ -332,7 +332,6 @@ export const DE_MESSENGERS: Record<string, string> = {
   "An incognito chat stays in its box: only agents that have one are listed.": "Ein Inkognito-Chat bleibt in seiner Box: Nur Agenten, die einen haben, stehen hier.",
   "Another provider starts a new chat with a handover of the chat.": "Ein anderer Anbieter startet einen neuen Chat mit einer Übergabe des Chats.",
   "Model: {model}.": "Modell: {model}.",
-  "Model {model} for “{title}”": "Modell {model} für „{title}“",
   "Could not change the model: {error}": "Modell konnte nicht geändert werden: {error}",
 
   // ⌘K and the remind dialog (web/dialogs.tsx)

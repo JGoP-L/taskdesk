@@ -321,7 +321,8 @@ struct NewTaskView: View {
             .onDisappear {
                 DictationJobs.shared.hide(DictationJobs.newTask)
                 VoiceRecorder.shared.hide(DictationJobs.newTask)
-                if let w = took?.back(text: prompt, newId: String(format: "%08x", UInt32.random(in: .min ... .max))) {
+                // With the box's uploaded files (as Undo of a new chat gave them back): they wait with the words.
+                if let w = took?.back(words: prompt, files: files, newId: String(format: "%08x", UInt32.random(in: .min ... .max))) {
                     store.waitingDrafts.insert(w, at: 0)
                 }
                 took = nil
@@ -333,7 +334,7 @@ struct NewTaskView: View {
                         prompt = d
                         store.newTaskDraft = nil
                     } else if let w = WaitingDraft.take(&store.waitingDrafts, project: project?.id) {
-                        prompt = w.text
+                        prompt = w.open(into: files, api: store.api)
                         kept = (w.id, w.text)
                         draftProject = w.projectId
                         if pickedProjectId == nil { pickedProjectId = w.projectId }
@@ -532,6 +533,14 @@ struct NewTaskView: View {
                 let created = try await api.newTask(prompt: full, cwd: incognito ? "" : cwd, place: place.isEmpty ? nil : place, id: id, incognito: incognito,
                                        provider: pick?.provider, model: pick?.model, traits: picks, projectId: projectId, repeatCron: repeatCron, tz: tz)
                 store.finishStarting(id, task: created)
+                // Undo (the web's Z): the chat goes, its text and files come back into New chat (a fresh id: this one
+                // is deleted). `full` carries the uploaded files; New chat takes them back out (AttachmentDraft.restore).
+                let st = store
+                st.newChatMade(tr("Started the new chat {title}", ["title": NewChatUndo.quote(created.title.isEmpty ? text : created.title)]), id) {
+                    guard !full.isEmpty else { return }
+                    st.waitingDrafts.insert(WaitingDraft(text: full, id: String(format: "%08x", UInt32.random(in: .min ... .max)), projectId: projectId), at: 0)
+                    st.reopenNewChat += 1
+                }
                 if projectId != nil { store.projectsDue() }
                 _ = await store.refresh()
             } catch {
@@ -1140,10 +1149,8 @@ struct AppView: View {
         Form {
             Section {
                 Picker(tr(A.language), selection: Binding(get: { l10n.lang }, set: { l in Task { await setLanguage(l) } })) {
-                    Text("English").tag(Lang.en) // i18n-ignore: a language's own name, the same in every language
-                    Text("Deutsch").tag(Lang.de) // i18n-ignore
-                    Text("Español").tag(Lang.es) // i18n-ignore
-                    Text("Français").tag(Lang.fr) // i18n-ignore
+                    // Each language by its own name (shared/i18n/languages.json).
+                    ForEach(Lang.allCases, id: \.self) { l in Text(l.native).tag(l) }
                 }
                 Picker(tr(A.appearance), selection: Binding<AppTheme>(get: { AppTheme(rawValue: appThemeRaw) ?? .system }, set: { appThemeRaw = $0.rawValue })) {
                     Text(tr("System")).tag(AppTheme.system)

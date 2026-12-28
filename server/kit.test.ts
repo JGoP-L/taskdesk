@@ -212,8 +212,11 @@ test('routes: list, add, keys, remove for the signed-in person only', async () =
   assert.equal(state('td-bob').values.LINEAR_API_KEY, 'bob-secret');
   const del = await call('bob', 'DELETE', '/api/connectors/keys/LINEAR_API_KEY');
   assert.ok(!(del.json.names as string[]).includes('LINEAR_API_KEY'));
+  const { noteSignin, signinFailedOf } = await import('./logins.ts');
+  noteSignin('bob', 'linear', 'Google said no');
   const removed = await call('bob', 'POST', '/api/connectors/remove', { name: 'linear' });
   assert.ok(!(removed.json.connectors as { name: string }[]).some((c) => c.name === 'linear'));
+  assert.equal(signinFailedOf('bob', 'linear'), null);
   assert.ok(!argvLog().split('\n').some((l) => l.startsWith('td-alice') && /linear --name|add linear|bob/.test(l)));
 });
 

@@ -271,6 +271,7 @@ final class Store: ObservableObject {
             let t = try await api.fixSystem()
             server = Store.mergeSome(server, [t])
             publish()
+            newChatMade(tr("Started an agent to free up this computer"), t.id)
             return t
         } catch {
             notice = error.localizedDescription
@@ -332,6 +333,36 @@ final class Store: ObservableObject {
         flash = f
         Task { try? await Task.sleep(for: .seconds(6)); if flash?.id == f.id { flash = nil } }
     }
+    /// A chat just made (New chat, a fork, a hired Bot, a to-do handed to an agent, Fix it, a connector's agent chat):
+    /// the toast says so, with Undo (NewChatUndo.swift, the web's undoNewChat). `back`: what Undo gives back once the
+    /// chat is gone (New chat's text, the chat a fork came from).
+    func newChatMade(_ what: String, _ id: String, back: (() -> Void)? = nil) {
+        show(what, undo: { [weak self] in Task { await self?.undoNewChat(what, id, back: back) } }, reopen: nil)
+    }
+    /// Deletes the chat while it has no work in it yet (NewChatUndo.wentOn on the service's copy); else keeps it and says why.
+    func undoNewChat(_ what: String, _ id: String, back: (() -> Void)? = nil) async {
+        guard let api else { return }
+        let current = pairing
+        let cant = { (why: String) in self.show(tr("Can't undo: {what}. {why}", ["what": what, "why": why]), undo: nil, reopen: nil, icon: "exclamationmark.circle") }
+        do {
+            if NewChatUndo.wentOn(try await api.events(id)) { return cant(tr("The chat has work in it now. Delete it from its menu.")) }
+            _ = try? await api.action(id, "stop")
+            try await api.action(id, "delete")
+        } catch APIError.http(404, _) {
+            return cant(tr("The chat is gone already."))
+        } catch {
+            return cant(error.localizedDescription)
+        }
+        guard current == pairing else { return }
+        drop(id)
+        back?()
+        Task { _ = await refresh() }
+    }
+    /// New chat opens again (TaskListView): Undo of a new chat gave its text back (`waitingDrafts`).
+    @Published var reopenNewChat = 0
+    /// The chat on screen now (ChatModel's poll runs while it shows; nil: none). Undo of a fork or a side chat goes back
+    /// to the chat it came from only while that one is still the chat on screen (Android: `openTask`).
+    var shownChat: String?
 
     private var timer: Timer?
     private var network: NSObjectProtocol?
@@ -678,6 +709,7 @@ final class Store: ObservableObject {
     /// Control Center or Face ID). `quick`: it was in the background only a few seconds (`quickReturn`): the
     /// connections and who the phone is are still good, so only the list poll starts again.
     func start(quick: Bool = false) {
+        openedAt = pairing?.isDemo == false ? ProcessInfo.processInfo.systemUptime : nil
         reportedTimeZone = nil
         badgeDue = true
         timer?.invalidate()
@@ -720,9 +752,21 @@ final class Store: ObservableObject {
     }
 
     func stop() {
+        openedAt = nil
         timer?.invalidate()
         timer = nil
         stream.stop()
+    }
+
+    /// When the app last came to the front, until the first current list after it (`listCame`); nil: no opening waits.
+    private var openedAt: TimeInterval?
+
+    /// A list load or a change of the push stream came through: the first one after an opening is how long the
+    /// opening took to show a current list (PerfOpen, the bug report's Performance lines).
+    private func listCame() {
+        guard let at = openedAt else { return }
+        openedAt = nil
+        PerfOpen.record(listMs: (ProcessInfo.processInfo.systemUptime - at) * 1000)
     }
 
     /// A stay in the background shorter than this counts as a quick look at another app (`start(quick:)`).
@@ -782,6 +826,7 @@ final class Store: ObservableObject {
             return
         }
         takeList(Store.applying(change.delta, to: have), etag: change.etag, api: api)
+        listCame()
         if error != nil { error = nil }
         if offline { offline = false }
         listAt = Date()
@@ -838,6 +883,7 @@ final class Store: ObservableObject {
             listAt = Date()
             // A 304: the saved list is still current. Marked at most every 30 s (each mark is a write).
             if got.tasks == nil, let p = pairing, !p.isDemo, Date().timeIntervalSince(touchedAt ?? .distantPast) > 30 { ListCache.touch(); touchedAt = Date() }
+            listCame()
             ok = true
         } catch is CancellationError {
             // The load was ended (the app went away): nothing failed.
@@ -1436,6 +1482,22 @@ final class Store: ObservableObject {
             if local[id]?.seq == mine { local[id] = nil; withAnimation(.snappy) { publish() } }
             throw error
         }
+    }
+
+    /// Undo of Archive (and of Back to Bots): `t` is the chat from before it. The service's `restore` puts back its
+    /// state, its reminder with the follow-up, and a turn that was running goes on, the same call as the web's Undo.
+    func undoArchive(_ t: TaskItem) async {
+        // Working between turns: the archive's stop ended that, so it comes back Stopped, with Resume, as on the web.
+        let stopped = t.status == "working" && !t.busy
+        var body: [String: Any] = ["status": stopped ? "input" : t.status, "resume": t.busy]
+        if let pending = stopped ? "stopped" : t.pending { body["pending"] = pending }
+        if let at = t.remindAt { body["remindAt"] = at }
+        if let then = t.remindThen {
+            var r: [String: Any] = ["reply": then.reply]
+            if let askId = then.askId { r["askId"] = askId }
+            body["remindThen"] = r
+        }
+        await run(t.id, "restore", body: body)
     }
 
     /// Runs a task action: the result shows at once, the Mac gets it in the background.

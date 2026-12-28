@@ -325,7 +325,6 @@ export const FR_MESSENGERS: Record<string, string> = {
   "An incognito chat stays in its box: only agents that have one are listed.": "Une discussion incognito reste dans sa boîte : seuls les agents qui en disposent sont listés.",
   "Another provider starts a new chat with a handover of the chat.": "Un autre fournisseur démarre une nouvelle discussion avec une passation de la discussion.",
   "Model: {model}.": "Modèle : {model}.",
-  "Model {model} for “{title}”": "Modèle {model} pour « {title} »",
   "Could not change the model: {error}": "Impossible de changer le modèle : {error}",
   "Search commands": "Rechercher des commandes",
   "No command matches.": "Aucune commande ne correspond.",

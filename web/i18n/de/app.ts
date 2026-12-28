@@ -227,6 +227,7 @@ export const DE_APP: Record<string, string> = {
   'Open provider setup': 'Anbieter einrichten',
   'Show more': 'Mehr anzeigen',
   '{name}: Not ready. {msg}': '{name}: Nicht bereit. {msg}',
+  'Changed the model': 'Modell geändert',
   'Changed the model options': 'Modelloptionen geändert',
   'Changed the favorite models': 'Lieblingsmodelle geändert',
   'Star the models again in the model picker.': 'Markiere die Modelle in der Modellauswahl wieder mit einem Stern.',

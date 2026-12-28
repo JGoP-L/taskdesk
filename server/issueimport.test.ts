@@ -321,6 +321,20 @@ test('CSV import: a space before quoted notes keeps commas out of the status col
   assert.deepEqual(parseCsv('Title\tNotes\nPlan\t "a\tb"'), [['Title', 'Notes'], ['Plan', 'a\tb']]);
 });
 
+test('CSV import: the preview counts a to-do here that the file closes, also when no row is open (#8220)', () => {
+  const csv = (status: string) => `Title,ID,Status\nPackage release,REL-8220,${status}\n`;
+  const counts = (status: string) => {
+    const p = previewCsv(csv(status), 'Release8220.csv');
+    return [p.open, p.updates];
+  };
+  assert.deepEqual(counts('Done'), [0, 0], 'never imported: nothing to do');
+  importCsv(null, csv('In Progress'), 'Release8220.csv');
+  assert.deepEqual(counts('In Progress'), [1, 0], 'the same file again');
+  assert.deepEqual(counts('Done'), [0, 1]);
+  assert.equal(importCsv(null, csv('Done'), 'Release8220.csv').updated, 1, 'the import does what the preview says');
+  assert.deepEqual(counts('Done'), [0, 0], 'closed here now');
+});
+
 test('CSV: an impossible slash date cannot change the order of other dates in the column', () => {
   const csv = 'Title,Due date\nFirst,16/12/2026\nSecond,05/01/2027\nInvalid,31/13/2026\n';
   assert.deepEqual(previewCsv(csv, 'dates.csv').sample.map((i) => i.due), ['2026-12-16', '2027-01-05', undefined]);
@@ -343,17 +357,23 @@ test('CSV: a day without a year names no date', () => {
 });
 
 test('CSV import: unchecked completion flags keep existing to-dos open', () => {
-  const csv = 'Title,ID,Completed\nPlan,FL-1,N\nCall,FL-2,off\nSend,FL-3,Unchecked\nPublish,FL-4,Yes\n';
+  // Jira writes "Unresolved" in its Resolved column, other tools a "-": both stay open; a date is done (#6369).
+  const csv = 'Title,ID,Completed\nPlan,FL-1,N\nCall,FL-2,off\nSend,FL-3,Unchecked\nPublish,FL-4,Yes\nFix,FL-5,Unresolved\nTest,FL-6,-\nShip,FL-7,20/Dec/26 12:00 PM\n';
   const name = 'Flags.csv';
-  assert.equal(importCsv(null, csv.replace(/,(N|off|Unchecked|Yes)\n/g, ',false\n'), name).added, 4);
-  assert.equal(importCsv(null, csv, name).updated, 1);
-  assert.deepEqual(previewCsv(csv, name).sample.map((i) => i.text), ['Plan', 'Call', 'Send']);
+  assert.equal(importCsv(null, csv.replace(/,(N|off|Unchecked|Yes|Unresolved|-|20\/Dec\/26 12:00 PM)\n/g, ',false\n'), name).added, 7);
+  assert.equal(importCsv(null, csv, name).updated, 2);
+  assert.deepEqual(previewCsv(csv, name).sample.map((i) => i.text), ['Plan', 'Call', 'Send', 'Fix', 'Test']);
   assert.equal(issues.listIssues(null).issues.find((i) => i.text === 'Publish')!.status, 'done');
 });
 
 test('CSV import: a ticked "Done" column means the task is done', () => {
   const csv = 'Name,Done\nBook flight,Yes\nPack bags,No\n';
   assert.deepEqual(previewCsv(csv, 'Trip.csv').sample.map((i) => i.text), ['Pack bags']);
+});
+
+test('CSV import: a Trello card marked complete (Due Complete) is done, whichever list it is in', () => {
+  const csv = 'Card ID,Card Name,List Name,Board Name,Archived,Due Complete\nt1,Draft the page,To Do,Site,false,false\nt2,Pick a font,To Do,Site,false,true\n';
+  assert.deepEqual(previewCsv(csv, 'Site.csv').sample.map((i) => i.text), ['Draft the page']);
 });
 
 test('CSV import: closed rows are not added, the same file again adds nothing, a newer export closes the done ones', () => {

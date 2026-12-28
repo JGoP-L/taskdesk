@@ -13,7 +13,9 @@ import { Logo } from './Logo.tsx';
 import { barOptions, claudeOptions, columnOptions, currentValue, levelLabel, nextTraits, reasoningOf, triggerDetail, validTraits, type OptionDescriptor, type Traits } from './modeloptions.ts';
 import { providerRank } from './vendors.ts';
 import { FAV, favKey, foldAccounts, foldPicks, forPlace, initialTab, kindTags, readRecents, routeModeOption, rowsFor, ROUTE_MODE_ID, ROUTE_MODE_INFO, saveRecent, stickyTraits, saveSticky, type Fav, type PickRow } from './modelpicker.ts';
-import { AUTO_PICK, isAutoPick, useModels, type Pick } from './Models.tsx';
+import { isAutoPick, useModels, type Pick } from './Models.tsx';
+import { taskPick } from './defaultModel.ts';
+import { quiet } from './undo.ts';
 import { Badge, Chip, Count, Highlight, SearchEmpty, SearchField, Segmented, Kbd } from './ui.tsx';
 import { ModelPickerSkeleton } from './skeletons.tsx';
 import { accountLabel, accountOf, agentIdOf, providerOf } from './provideraccount.ts';
@@ -463,7 +465,7 @@ export function ModelTrigger({ task, align = 'end' }: { task: Task; align?: 'sta
   // button. A virtual anchor: Radix measures it each time it places the popup.
   const btn = useRef<HTMLButtonElement>(null);
   const frame = useRef({ getBoundingClientRect: () => (btn.current?.closest('.composer') ?? btn.current)?.getBoundingClientRect() ?? new DOMRect() });
-  const current: Pick = task.route ? AUTO_PICK : { provider: task.provider || 'claude', model: task.model };
+  const current: Pick = taskPick(task);
   // A task on one of an agent's accounts (`codex-3`) shows as its agent; the account's email is in the tooltip.
   const real: Pick = { provider: agentIdOf(task.provider, providers), model: task.model };
   const account = accountOf(task.provider, providers);
@@ -536,9 +538,18 @@ export function ModelTrigger({ task, align = 'end' }: { task: Task; align?: 'sta
               onAutoMode={(m, was) => void api.setRouteMode(task.id, m, was).catch(failed)}
               onClose={() => setOpen(false)}
               onPick={(p, t) => {
-                if (p.provider !== (isAutoPick(current) ? current.provider : real.provider) || p.model !== current.model) void api.setModel(task.id, p.provider, p.model).catch(failed);
-                if (isAutoPick(p)) return;
-                if (t && JSON.stringify(t) !== JSON.stringify(task.traits ?? {})) void api.setTraits(task.id, t, task.traits ?? {}).catch(failed);
+                const was = task.traits ?? {};
+                const options = !isAutoPick(p) && t && JSON.stringify(t) !== JSON.stringify(was) ? t : null;
+                if (p.provider === (isAutoPick(current) ? current.provider : real.provider) && p.model === current.model) {
+                  if (options) void api.setTraits(task.id, options, was).catch(failed);
+                  return;
+                }
+                // One pick is one undo step (setModel's): its undo puts back the model and the options it changed too.
+                // The options go once the model is set, so a refused model leaves them as they were.
+                void api
+                  .setModel(task.id, p.provider, p.model, options ? { ...current, traits: was } : current)
+                  .then(() => options && quiet(() => api.setTraits(task.id, options, was)))
+                  .catch(failed);
               }}
               onTraits={(t) => void api.setTraits(task.id, t, task.traits ?? {}).catch(failed)}
             />

@@ -88,7 +88,7 @@ import kotlinx.coroutines.withContext
 // (server/issueimport.ts). ios/Dreamshift/TodoSettings.swift is the iPhone's.
 
 /** The colours a group can take (web/todos.ts GROUP_COLORS). */
-private val GROUP_COLORS = listOf("#2563eb", "#16a34a", "#d97706", "#9333ea", "#dc2626", "#0891b2", "#db2777", "#65a30d")
+private val GROUP_COLORS = IssueRules.GROUP_COLORS
 
 private fun colorOf(hex: String): Color = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(Color.Gray)
 
@@ -623,8 +623,8 @@ private fun CsvImport(call: SettingsCall, offline: Boolean, ran: (Note) -> Unit,
         }
     }
     Go(
-        if (busy) tr("Importing…") else plural("Import {n} to-do", "Import {n} to-dos", pv.open),
-        pv.open > 0 && !busy && !offline,
+        if (busy) tr("Importing…") else if (pv.open == 0 && pv.updates > 0) tr("Import") else plural("Import {n} to-do", "Import {n} to-dos", pv.open),
+        (pv.open > 0 || pv.updates > 0) && !busy && !offline,
     ) {
         busy = true
         scope.launch {

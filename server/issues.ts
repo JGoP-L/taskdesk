@@ -13,11 +13,14 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DATA_DIR, broadcast, eventsLoaded, getEvents, getTask, listTasks, onChange, patchEvent, type ChatEvent, type Task } from './store.ts';
 import { setAside } from './setaside.ts';
-import { isMultiplayer, listPeople, type Person } from './people.ts';
+import { getPerson, isMultiplayer, listPeople, type Person } from './people.ts';
+import { getSettings } from './settings.ts';
 import { dueZone, personZone } from './cronzone.ts';
 import { cleanDue, cleanGroupName, nextColor, pastFires, type Zone } from '../web/todos.ts';
-import { blockState, byIdOf, cleanLabel, groupKeyFor, ISSUE_STATUSES, makesLoop, type IssueStatus } from '../web/issues.ts';
+import { todoCardOf } from '../shared/items/chatitem.ts';
+import { blockState, byIdOf, cleanLabel, groupKeyFor, isGroupKey, ISSUE_STATUSES, makesLoop, type IssueStatus } from '../web/issues.ts';
 import { clip } from '../web/imagerefs.ts';
+import { UNDO_DEFAULT } from '../web/sendlater.ts';
 
 export type { IssueStatus } from '../web/issues.ts';
 /** Who does it: a person's id ('me' on a single-person install), 'agent', or nobody. */
@@ -219,7 +222,7 @@ function nextKey(f: File, groupId: string | null | undefined): string {
 
 function addGroupTo(f: File, owner: string, name: string, o: { color?: string; shared?: boolean; key?: string; id?: string } = {}): Group {
   const taken = f.groups.map((g) => g.key);
-  const key = o.key && /^[A-Z][A-Z0-9]{0,5}$/.test(o.key) && !taken.includes(o.key) ? o.key : groupKeyFor(name, taken);
+  const key = o.key && isGroupKey(o.key) && !taken.includes(o.key) ? o.key : groupKeyFor(name, taken);
   const g: Group = { id: o.id ?? randomUUID().slice(0, 8), name, color: o.color && /^#[0-9a-f]{6}$/i.test(o.color) ? o.color.toLowerCase() : nextColor(f.groups.map((x) => x.color)), key, owner, shared: o.shared ?? true };
   f.groups.push(g);
   return g;
@@ -486,6 +489,26 @@ export function agentTodoRefusal(me: string, before: Pick<Issue, 'assignee'> | u
 export type Actor = { person: string | null; agent?: boolean };
 const byOf = (a: Actor) => (a.agent ? 'agent' : meOf(a.person));
 
+/** A person's agentTodos setting is off ('me': the single person of this install). */
+export const agentTodosOff = (id: string): boolean => {
+  if (id === 'me') return getSettings(null).agentTodos === 'off';
+  if (!getPerson(id)) return false;
+  return getSettings(id).agentTodos === 'off';
+};
+
+/** An agent's change of a group or a label that would change a to-do of someone whose agentTodos is off: 403. */
+export class AgentTodosRefused extends Error {}
+
+/** Refuses an agent's change of a group or a label when one of `touched`, the issues it changes, is the to-do of someone
+ *  whose `agentTodos` is off: the rule of a single to-do (`agentTodoRefusal`), for each of them. */
+function agentGroupLabelRefusal(actor: Actor, touched: Issue[]) {
+  if (!actor.agent) return;
+  for (const i of touched) {
+    const refused = agentTodoRefusal(meOf(actor.person), i, undefined, agentTodosOff);
+    if (refused) throw new AgentTodosRefused(refused);
+  }
+}
+
 export function addIssue(actor: Actor, body: Record<string, unknown>): Issue {
   const f = load();
   const me = meOf(actor.person);
@@ -619,11 +642,13 @@ export function ensureGroup(person: string | null, name: string, o: { shared?: b
   return g;
 }
 
-export function updateGroup(person: string | null, id: string, body: Record<string, unknown>): Group {
+export function updateGroup(actor: Actor, id: string, body: Record<string, unknown>): Group {
   const f = load();
-  const me = meOf(person);
+  const me = meOf(actor.person);
   const g = f.groups.find((x) => x.id === id && seesGroup(me, x));
   if (!g) throw new Error('No such group.');
+  // Only a new name or key shows on its to-dos; its colour and who sees it stay free.
+  if ('name' in body || 'key' in body) agentGroupLabelRefusal(actor, f.issues.filter((i) => i.group === id));
   if ('name' in body) {
     const n = cleanGroupName(body.name);
     if (!n) throw new Error('A group needs a name.');
@@ -638,7 +663,7 @@ export function updateGroup(person: string | null, id: string, body: Record<stri
   if (typeof body.key === 'string') {
     const k = body.key.trim().toUpperCase();
     if (k !== g.key) {
-      if (!/^[A-Z][A-Z0-9]{0,5}$/.test(k)) throw new Error('A key is 1 to 6 capital letters or digits, starting with a letter (e.g. TD).');
+      if (!isGroupKey(k)) throw new Error('A key is 1 to 6 capital letters or digits, starting with a letter (e.g. TD).');
       if (f.groups.some((x) => x.id !== g.id && x.key === k) || f.issues.some((x) => x.group !== g.id && (x.key.startsWith(`${k}-`) || x.aliases?.some((a) => a.startsWith(`${k}-`))))) throw new Error(`The key ${k} is taken.`);
       // The group's issues get the new key; their old keys still find them.
       for (const i of f.issues.filter((x) => x.group === g.id)) {
@@ -655,11 +680,12 @@ export function updateGroup(person: string | null, id: string, body: Record<stri
 }
 
 /** Removes a group; its issues stay, without a group (their keys stay as they are). */
-export function removeGroup(person: string | null, id: string) {
+export function removeGroup(actor: Actor, id: string) {
   const f = load();
-  const me = meOf(person);
+  const me = meOf(actor.person);
   const g = f.groups.find((x) => x.id === id && seesGroup(me, x));
   if (!g) throw new Error('No such group.');
+  agentGroupLabelRefusal(actor, f.issues.filter((i) => i.group === id));
   if (isMultiplayer() && g.owner !== me && g.shared) {
     const others = f.issues.some((i) => i.group === id && i.creator !== me);
     if (others) throw new Error('Others have issues in this group: only the person who made it can remove it.');
@@ -676,9 +702,12 @@ const sameLabel = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const hiddenUse = (f: File, me: string, label: StoredLabel) =>
   label.savedFor?.some((id) => id !== me) || f.issues.some((i) => !sees(f, me, i) && i.labels.some((x) => sameLabel(x, label.name)));
 
-export function setLabel(person: string | null, body: Record<string, unknown>): Label {
+/** The issues a rename or a removal of the label by `me` changes: the ones they see that carry it. */
+const carrying = (f: File, me: string, label: StoredLabel) => f.issues.filter((i) => sees(f, me, i) && i.labels.some((x) => sameLabel(x, label.name)));
+
+export function setLabel(actor: Actor, body: Record<string, unknown>): Label {
   const f = load();
-  const me = meOf(person);
+  const me = meOf(actor.person);
   const n = cleanLabel(body.name);
   if (!n) throw new Error('A label needs a name.');
   const was = typeof body.was === 'string' ? f.labels.find((l) => l.name.toLowerCase() === String(body.was).toLowerCase()) : undefined;
@@ -691,6 +720,7 @@ export function setLabel(person: string | null, body: Record<string, unknown>): 
     throw new Error(`"${l.name}" is also in use by someone else, so its colour stays.`);
   }
   if (was && was.name !== n) {
+    agentGroupLabelRefusal(actor, carrying(f, me, was));
     // Merging into an existing label keeps that label's canonical casing and deduplicates issues that carry both.
     const next = l && l !== was ? l.name : n;
     was.savedFor = was.savedFor?.filter((id) => id !== me);
@@ -712,11 +742,12 @@ export function setLabel(person: string | null, body: Record<string, unknown>): 
   return publicLabel(l);
 }
 
-export function removeLabel(person: string | null, name: string) {
+export function removeLabel(actor: Actor, name: string) {
   const f = load();
-  const me = meOf(person);
+  const me = meOf(actor.person);
   const l = f.labels.find((x) => x.name.toLowerCase() === name.toLowerCase());
   if (!l) throw new Error('No such label.');
+  agentGroupLabelRefusal(actor, carrying(f, me, l));
   l.savedFor = l.savedFor?.filter((id) => id !== me);
   for (const i of f.issues) if (sees(f, me, i)) i.labels = i.labels.filter((x) => !sameLabel(x, l.name));
   if (!hiddenUse(f, me, l)) f.labels.splice(f.labels.indexOf(l), 1);
@@ -881,6 +912,8 @@ export function watchTasks() {
   } catch (e) {
     console.error(`[issues] ${(e as Error).message}`);
   }
+  // A to-do whose last blocker closed just before the service stopped still starts (checkWaiting sets its timer again).
+  queueWaitingCheck();
   // An agent's issue whose task is gone (deleted while the service was down, or an old to-do's task): as on a delete.
   try {
     const tasks = listTasks();
@@ -927,11 +960,13 @@ export function watchTasks() {
 
 type DoneEv = Extract<ChatEvent, { kind: 'done' }>;
 const newestDone = (taskId: string): DoneEv | undefined => getEvents(taskId).findLast((e): e is DoneEv => e.kind === 'done' && !(e as { hidden?: boolean }).hidden);
+/** The done card whose to-dos are issues (`todoCardOf`, the one rule of every card to-do). */
+const todoCard = (taskId: string): DoneEv | undefined => todoCardOf(getEvents(taskId));
 const cardText = (v: string) => text(v, 500).replace(/\n+/g, ' ');
 
-/** The issue of a done card's to-do (its task's newest card, `index` on it), if there is one. */
+/** The issue of a done card's to-do (the card whose to-dos count, `todoCardOf`; `index` on it), if there is one. */
 export function issueOfCard(taskId: string, index: number): Issue | undefined {
-  const card = newestDone(taskId);
+  const card = todoCard(taskId);
   return card ? load().issues.find((i) => i.card?.task === taskId && i.card.event === card.id && i.card.i === index) : undefined;
 }
 
@@ -949,14 +984,14 @@ export function moveCardTodos(taskId: string, from: string, to: string): number 
   return moved;
 }
 
-/** Makes the open to-dos of a task's newest done card issues of the task's person (assigned to them, `taskId` links
+/** Makes the open to-dos of a task's done card whose to-dos count (`todoCardOf`) issues of the task's person (assigned to them, `taskId` links
  *  the task) and keeps them in step with the card: ticked, text, due date, reminders, group. Idempotent: one issue per
  *  card to-do. A newer card that lists the same open to-do (same text) keeps its issue; an open one it no longer lists
  *  is closed as "won't do" (it left the to-do list before, too), unless an agent or another person took it. */
 export function syncCardTodos(taskId: string): boolean {
   const task = getTask(taskId);
   if (!task || task.incognito) return false;
-  const card = newestDone(taskId);
+  const card = todoCard(taskId);
   if (!eventsLoaded(taskId)) return false; // A failed history read leaves the existing card links alone.
   const f = load();
   const todos = card?.todos ?? [];
@@ -1179,6 +1214,17 @@ export function importIssues(person: string | null, list: ImportedIssue[]): { ad
   return { added, updated, skipped, groups: [...groups] };
 }
 
+/** How many of these outside issues are here already and would get another status by `importIssues`. */
+export function importUpdates(person: string | null, list: ImportedIssue[]): number {
+  const me = meOf(person);
+  const f = load();
+  const outside = new Map(list.map((x) => [extKey(x.ext), x.status]));
+  return f.issues.filter((i) => {
+    const status = outside.get(extKey(i.ext));
+    return status !== undefined && sees(f, me, i) && followsOutside(i.ext?.state, status, i.status);
+  }).length;
+}
+
 /** The outside ids of a source's issues this person sees that are still open here (a run again asks for their state). */
 export function openImported(person: string | null, source: 'linear' | 'github' | 'csv'): IssueExt[] {
   const f = load();
@@ -1212,6 +1258,11 @@ function ensureGroupWithKey(f: File, me: string, { name, key, generatedKey }: Im
 export type WaitHooks = { start: (i: Issue) => Promise<void> };
 let hooks: WaitHooks | null = null;
 export const setWaitHooks = (h: WaitHooks | null) => void (hooks = h);
+/** A blocker stays done or deleted this long before what waits for it starts, so Undo of a wrong tick or delete starts
+ *  nothing: 10 s (the Inbox's default Undo send, `UNDO_DEFAULT`), longer than every app's Undo toast (web 8 s, iPhone
+ *  6 s, Android 6 s). */
+export const START_AFTER_MS = UNDO_DEFAULT * 1000;
+let startTimer: NodeJS.Timeout | undefined;
 const starting = new Set<string>();
 let checkQueued = false;
 function queueWaitingCheck() {
@@ -1236,7 +1287,14 @@ export function checkWaiting(): Issue[] {
   const f = load();
   const by = byIdOf(f.issues);
   // A deleted blocker no longer counts: one whose blockers are all deleted is free, and starts like a ready one.
-  const ready = f.issues.filter((i) => startsWhenReady(i) && !starting.has(i.id) && ['ready', 'free'].includes(blockState(i, by)));
+  const free = f.issues.filter((i) => startsWhenReady(i) && !starting.has(i.id) && ['ready', 'free'].includes(blockState(i, by)));
+  // It starts START_AFTER_MS after its last blocker closed; a blocker opened (or put back) before then stops it here.
+  const now = Date.now();
+  const dueAt = (i: Issue) => Math.max(...i.blockedBy!.map((id) => by.get(id)?.doneAt ?? removed.get(id)?.at ?? 0)) + START_AFTER_MS;
+  const ready = free.filter((i) => dueAt(i) <= now);
+  clearTimeout(startTimer);
+  const next = Math.min(...free.filter((i) => !ready.includes(i)).map(dueAt));
+  if (next < Infinity) (startTimer = setTimeout(queueWaitingCheck, next - now)).unref();
   for (const i of ready) {
     if (!hooks) break;
     starting.add(i.id);

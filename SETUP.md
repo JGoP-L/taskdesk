@@ -206,9 +206,11 @@ newest stable release that is out for 3 days (`electron/cuadriver.cjs`: the rele
 against the release's `SHA256SUMS` and GitHub's digests, used only when every program in it is signed by Cua AI, Inc.;
 no script of trycua runs). A driver you installed with trycua's own installer is used too. When you turn on "Run on my computer without
 asking" (Settings › Your computer), your agents get `cua_pc`: they use the apps on this PC in the background, never your
-mouse, keyboard focus or window order. `TASKDESK_CUA=0` turns it off, `TASKDESK_CUA_UPDATE=0` only the updates. On a
-Linux desktop nothing is installed; a `cua-driver` you installed yourself (on the PATH or in `~/.local/bin`) is offered
-the same way.
+mouse, keyboard focus or window order. `TASKDESK_CUA=0` turns it off, `TASKDESK_CUA_UPDATE=0` only the updates. The
+Linux app does the same after your yes to computer use, with the release's Linux tarball (checked against `SHA256SUMS`
+and GitHub's digests) into `~/.local/share/dreamshift/cua-driver`; a `cua-driver` you installed yourself (on the PATH or
+in `~/.local/bin`) is used instead and never touched. On a Wayland desktop Cua Driver sees and uses only apps that run
+under X11 (XWayland).
 
 **Build it yourself** on a Windows PC with Node 22.18+ and pnpm:
 
@@ -378,7 +380,7 @@ Warning: on macOS and Linux, with the lid closed the computer keeps running, als
 open ~/Applications/Taskdesk.app
 ```
 
-The welcome tour starts on the first open, the same on every computer: in the desktop app first "Your agents need a computer that never sleeps" (set up a server or connect to one with its invite link; Windows shows this before any server is set; its "Try the demo" (D), like the start page's, opens the app with sample chats, answered on this computer alone, and ⇧⌘L leaves it). Then a one-minute keyboard demo in the app's own layout with the demo's sample chats (the same as the desktop app's and the phone apps' "Try the demo", `web/demo.json`), until nothing needs you (S skips it). Then it asks for the person's name (agents use it) and how they use Dreamshift (everyday work or software development; this sets the Developer tools switch in Settings › App), installs what Dreamshift needs (on a computer, not on a server), connects a model account (required on a server; on a computer "Connect later" leaves it on the checklist), asks whether agents may use apps on this computer (computer use: on a Mac, and in the desktop app on Windows or Linux once it is on a server; a Mac then shows its two permissions, Windows installs Cua Driver only after a yes) and ends with a launch screen whose main button starts the setup chat. Then the app opens the setup chat with its checklist (⇧S). **Person:** go through it (about 3 minutes).
+The welcome tour starts on the first open, the same on every computer: in the desktop app first "Your agents need a computer that never sleeps" (set up a server or connect to one with its invite link; Windows shows this before any server is set; its "Try the demo" (D), like the start page's, opens the app with sample chats, answered on this computer alone, and ⇧⌘L leaves it). Then a one-minute keyboard demo in the app's own layout with the demo's sample chats (the same as the desktop app's and the phone apps' "Try the demo", `web/demo.json`), until nothing needs you (S skips it). Then it asks for the person's name (agents use it) and how they use Dreamshift (everyday work or software development; this sets the Developer tools switch in Settings › App), installs what Dreamshift needs (on a computer, not on a server), connects a model account (required on a server; on a computer "Connect later" leaves it on the checklist), asks whether agents may use apps on this computer (computer use: on a Mac, and in the desktop app on Windows or Linux once it is on a server; a Mac then shows its two permissions, Windows and Linux install Cua Driver only after a yes) and ends with a launch screen whose main button starts the setup chat. Then the app opens the setup chat with its checklist (⇧S). **Person:** go through it (about 3 minutes).
 
 Check: the tour's agent connection screen says "Your agents can think." Then start one small chat (for example "Tell me which git repos are in ~/Source") and see that it ends with a done card.
 

@@ -48,6 +48,9 @@ class Api(private val pairing: Pairing) {
         const val NET_ERROR_HEADER = "X-Taskdesk-Net-Error"
         /** The phone listener dedups sends with an Idempotency-Key (server/idempotency.ts). */
         const val IDEMPOTENT_HEADER = "X-Taskdesk-Idempotent"
+        /** The list the phones load (`for=phone`: the phones' trims, server/tasklist.ts phoneTask): the same list whose
+         *  ETag the push stream's inline changes name (mobile.ts PHONE_LIST), so a change can go onto it. */
+        const val LIST_PATH = "/api/tasks?archived=none&for=phone"
         /** The shares this app made of a server's ports (`sharePort`), by "<host>:<port>". */
         private val portShares = java.util.concurrent.ConcurrentHashMap<String, String>()
     }
@@ -218,6 +221,21 @@ class Api(private val pairing: Pairing) {
         }
     }
 
+    /**
+     * The push stream's request (GET /api/stream, LiveStream), not yet sent: the caller executes it, reads its body on
+     * its own thread and cancels it to stop. Through the same node and with the same token and secret as every call
+     * (it waits for the node's shared start, at most 20 s), but not counted as a request on its way (`MeshNode.began`):
+     * it stays open as long as the app is in front and must not keep the node in the background. `idleMs`: the
+     * longest quiet before the connection counts as dead (the read timeout).
+     */
+    suspend fun streamCall(path: String, idleMs: Long): okhttp3.Call = withContext(Dispatchers.IO) {
+        require(path.startsWith("/api/stream"))
+        val node = pairing.mesh?.let { MeshNode.ensure(it, null, within = 20_000L) }
+        val base = node?.let { "http://" + it.listen } ?: pairing.baseUrl
+        val req = Request.Builder().url(base + path).authorized().header("Accept", "text/event-stream").build()
+        client.newBuilder().readTimeout(idleMs, TimeUnit.MILLISECONDS).build().newCall(req)
+    }
+
     /** The server's answer: the text, "" for an unchanged list (304), or ApiException with the server's error. */
     private fun answer(r: okhttp3.Response, where: String, ifNoneMatch: String?, seen: MutableMap<String, String>?): String {
         r.header("ETag")?.let { seen?.put("etag", it) }
@@ -247,7 +265,7 @@ class Api(private val pairing: Pairing) {
     suspend fun tasks(etag: String? = null, since: List<TaskItem>? = null): Pair<List<TaskItem>?, String?> {
         val seen = mutableMapOf<String, String>()
         val delta = etag != null && since != null
-        val text = sendRaw("/api/tasks?archived=none" + (if (delta) "&delta=1" else ""), "GET", null, ifNoneMatch = etag, seen = seen)
+        val text = sendRaw(LIST_PATH + (if (delta) "&delta=1" else ""), "GET", null, ifNoneMatch = etag, seen = seen)
         if (seen["status"] == "304") return null to (seen["etag"] ?: etag)
         return withContext(Dispatchers.Default) {
             if (delta && since != null && text.startsWith("{\"changed\"")) dev.taskdesk.mobile.TaskListMerge.applying(json.decodeFromString(ListDelta.serializer(), text), since)
@@ -319,8 +337,8 @@ class Api(private val pairing: Pairing) {
     data class ChatPageResult(val events: List<ChatEvent>?, val etag: String?, val older: Int, val from: String?)
     /** The hidden events of one server-folded finished turn (loaded on demand when the user expands the fold). */
     suspend fun foldEvents(id: String, fold: String): List<ChatEvent> {
-        val text = send("/api/tasks/$id/events?fold=" + enc(fold))
-        return withContext(Dispatchers.Default) { ChatPerf.decode { json.decodeFromString(ListSerializer(ChatEvent.serializer()), text) } }
+        val text = send("/api/tasks/$id/events?fold=" + enc(fold) + "&" + ItemFields.SHAPE)
+        return withContext(Dispatchers.Default) { ChatPerf.decode { json.decodeFromString(ListSerializer(ChatEvent.serializer()), text).map(ItemFields::fill) } }
     }
     /** One tool step's raw JSON input for "Copy the input as JSON" (mobile.ts slimEvents omits large inputs). */
     suspend fun toolInput(taskId: String, eventId: String): String {
