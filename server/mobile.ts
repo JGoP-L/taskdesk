@@ -31,7 +31,7 @@ import { isServer } from './mode.ts';
 import { RESTART_HEADER, restartHeader } from './serverupdate.ts';
 import { meshConfig } from './mesh.ts';
 import { SHARE_PREFIX, servePhoneShare } from './meshshare.ts';
-import { failed, jsonCached, jsonListBy, jsonVersioned, listDelta, requestUrl } from './routes/router.ts';
+import { failed, jsonCached, jsonListBy, jsonVersioned, listDelta, readCapped, requestUrl } from './routes/router.ts';
 import { toWire } from './publictask.ts';
 import { closeStreamsFor, openStream, recheckStreams } from './mobilestream.ts';
 import { idempotent, IDEMPOTENT_SERVER_HEADER, tapBody } from './idempotency.ts';
@@ -56,6 +56,7 @@ import { approveOnPhone, forgetOnMac } from './itemsonmac.ts';
 import { computerPlatform, macGuardShown, macHasCap, macStatus, resolveMac } from './macchannel.ts';
 import { approveMacGrant, denyMacGrant, endMacGrant, macGrantsOf, pairBegin, pairMac, unpairMac, unpairQueued } from './macguard.ts';
 import { foldEventsForWire, itemOptsOf, withItems, type WithItemsOptions } from '../shared/items/chatitem.ts';
+import type { ChatItem } from '../shared/contracts/chatitem.gen.ts';
 import { foldedPage, foldSteps } from './foldedchat.ts';
 import { tailParam } from '../web/chattail.ts';
 
@@ -274,7 +275,7 @@ export function phoneToken(ctx: Ctx): { ok: true; token: string } | { ok: false;
  *  it here (POST /api/mobile/token, routes/mobile.ts) and then talks to `target`, the phone listener on the network
  *  (issue TAS-291: the phone sets up a new server on its own). Pure but for the token; tests mobiletoken.test.ts. */
 export function phoneTokenReply(ctx: Ctx, mobileTarget: string | null): { status: number; body: Record<string, unknown> } {
-  if (ctx.actor.kind === 'agent' || ctx.via) return { status: 403, body: { error: 'Only the person\'s own phone asks for its token.' } };
+  if (byAgent(ctx)) return { status: 403, body: { error: 'Only the person\'s own phone asks for its token.' } };
   const r = phoneToken(ctx);
   if (!r.ok) return { status: r.status, body: { error: r.error } };
   if (!mobileTarget) return { status: 409, body: { error: NO_NETWORK } };
@@ -324,8 +325,21 @@ export function slimEvents(list: ChatEvent[], opts: WithItemsOptions = {}) {
   const enriched = withItems(visible, { ...opts, outputMax: RESULT_MAX, thinkMax: THINK_PHONE_MAX });
   return enriched.map((e) => {
     const slim = slimEvent(e);
-    return e.item ? { ...slim, item: e.item } : slim;
+    return e.item ? { ...slim, item: sentOnce(e.item, slim) } : slim;
   });
+}
+
+/** An item's `text` and `summary` repeat the event's own fields (a Bot's wake-up prompt: 6 KB twice in every row of
+ *  its chat). The phones read both from the event, never from the item, and their generated decoders read a missing
+ *  one as '' (since the first ChatItem build), so the copy is left out when it is the same. */
+function sentOnce(item: ChatItem, slim: object): ChatItem {
+  const ev = slim as Record<string, unknown>;
+  const it = item as Record<string, unknown>;
+  const same = (['text', 'summary'] as const).filter((k) => typeof it[k] === 'string' && it[k] === ev[k]);
+  if (!same.length) return item;
+  const rest = { ...it };
+  for (const k of same) delete rest[k];
+  return rest as ChatItem;
 }
 /** What a phone gets of one event: a tool's step without its whole input and output. */
 function slimEvent(e: ChatEvent) {
@@ -451,6 +465,8 @@ export function allowed(method: string, parts: string[]): boolean {
   if ((parts[1] === 'me' || parts[1] === 'people') && parts.length === 2) return method === 'GET';
   // Closing the one-time notice of a shared server (teammates read your chats; their messages wait for your OK).
   if (parts[1] === 'me' && parts.length === 3 && parts[2] === 'shared-chats-seen') return method === 'POST';
+  // The chats that need the person, for the desktop app's watcher of a server it does not show (electron/watch.cjs).
+  if (parts[1] === 'me' && parts.length === 3 && parts[2] === 'needs-you') return method === 'GET';
   // The Bots section and a Bot's stat tiles (hiring stays on the web; a Bot's settings are task actions below).
   if (parts[1] === 'bots' && parts.length === 3) return (method === 'GET' && parts[2] === 'templates') || (method === 'POST' && parts[2] === 'brief');
   if (parts[1] === 'bots' && parts.length === 2) return method === 'GET';
@@ -681,43 +697,24 @@ export function allowed(method: string, parts: string[]): boolean {
   return false;
 }
 
-class TooLargeError extends Error {
-  constructor() {
-    super('Too large');
+/** A JSON body of at most `limit` bytes as an object ({} for none or not an object); null when it was too large, the
+ *  413 then already answered (router.ts readCapped). Not JSON: an error (a 400 from the handler's catch). */
+async function readJson(req: http.IncomingMessage, res: http.ServerResponse, limit = 16 * 1024): Promise<Record<string, unknown> | null> {
+  const raw = await readCapped(req, res, limit, 'Too large');
+  if (!raw) return null;
+  let v: unknown;
+  try {
+    v = raw.length ? JSON.parse(raw.toString('utf8')) : {};
+  } catch {
+    throw new Error('Bad JSON');
   }
-}
-
-function readJson(req: http.IncomingMessage, limit = 16 * 1024): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    let size = 0;
-    let overflow = false;
-    const chunks: Buffer[] = [];
-    req.on('data', (c: Buffer) => {
-      if (overflow) return;
-      size += c.length;
-      if (size > limit) {
-        overflow = true;
-        chunks.length = 0;
-        return reject(new TooLargeError());
-      }
-      chunks.push(c);
-    });
-    req.on('end', () => {
-      if (overflow) return;
-      try {
-        const v = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
-        resolve(v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
-      } catch {
-        reject(new Error('Bad JSON'));
-      }
-    });
-    req.on('error', reject);
-  });
+  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
 }
 
 /** Push notifications (push.ts): register this phone's device token, forget it (unpair), send a test. */
 async function pushRoute(ctx: Ctx, req: http.IncomingMessage, res: http.ServerResponse, action: string | undefined) {
-  const body = await readJson(req);
+  const body = await readJson(req, res);
+  if (!body) return;
   if (action === undefined) {
     try {
       const r = await registerPhone(body, ctx.person);
@@ -756,7 +753,8 @@ export async function vaultRoute(ctx: Ctx, req: http.IncomingMessage, res: http.
     // Dreamshift's own vaults (pwstore.ts): the phone reads them itself (its keep copy of each vault's key, Face ID).
     if (parts.length === 3 && parts[2] === 'passwords' && method === 'GET') return json(res, 200, { person, vaults: phoneVaultsOf(person) });
     if (method !== 'POST') return json(res, 404, { error: 'Not found' });
-    const body = await readJson(req, BODY_LIMIT);
+    const body = await readJson(req, res, BODY_LIMIT);
+    if (!body) return;
     // Changes from the phone: the secret fields come sealed to the vault's key; a lower level needs the vault's key,
     // which only the phone can open (its keep copy), handed over for this one change.
     if (parts[2] === 'passwords' && parts.length === 4) {
@@ -916,12 +914,6 @@ export async function vaultRoute(ctx: Ctx, req: http.IncomingMessage, res: http.
     }
     return json(res, 404, { error: 'Not found' });
   } catch (e) {
-    if (e instanceof TooLargeError) {
-      // The rest of a chunked body may still be coming: answer, then close the socket instead of reading it all.
-      res.shouldKeepAlive = false;
-      res.once('finish', () => req.destroy());
-      return json(res, 413, { error: e.message });
-    }
     return json(res, 400, { error: (e as Error).message });
   }
 }
@@ -1021,14 +1013,17 @@ export function mobileHandler(api: ApiHandler, media: Handler, localCtx = mobile
           // every unfinished decision stack along), the whole chat only once the person scrolls to its top. A Bot's
           // chat of 37k events was 20 MB for the phone to download and decode at every change, the server ~2.3 s.
           const limit = tailParam(url.searchParams.get('limit'));
+          // `&before=<event id>` (with `limit`): the page before that event, as the person scrolls up. The phones once
+          // loaded the whole chat at the top of the page and kept loading it whole at every change (27 MB for a Bot).
+          const before = limit ? url.searchParams.get('before')?.replace(/^fold-/, '') || undefined : undefined;
           const stateTag = `${task.busy ? 1 : 0}.${task.status}`;
-          const tag = `mev.${eventsVersion(task.id)}.${task.owner ?? ''}.${stateTag}.${folded ? 'f' : ''}.${fold ?? ''}.${limit ?? ''}`;
+          const tag = `mev.${eventsVersion(task.id)}.${task.owner ?? ''}.${stateTag}.${folded ? 'f' : ''}.${fold ?? ''}.${limit ?? ''}.${before ?? ''}`;
           // gzipped with an ETag of the chat's version: the open chat polls every 2.5 s and mostly gets a 304, which
           // costs nothing (the body is built only when the chat changed).
           if (fold) return void jsonVersioned(req, res, tag, () => foldSteps(task, fold, slimEvents));
           if (limit) return void jsonVersioned(req, res, tag, () => {
-            if (folded) return foldedPage(task, { limit }, slimEvents);
-            const page = eventsPage(task.id, { limit });
+            if (folded) return foldedPage(task, { limit, before }, slimEvents);
+            const page = eventsPage(task.id, { limit, before });
             return { ...page, events: slimEvents(page.events, opts) };
           });
           return void jsonVersioned(req, res, tag, () => {
@@ -1050,6 +1045,9 @@ export function mobileHandler(api: ApiHandler, media: Handler, localCtx = mobile
         // A key's value (Keys › Show/Copy) is a read with nothing to repeat: it skips the kept answers, so the value is
         // never held in memory for a repeat.
         // Terminal snapshots are reads with the session key in the body. Never retain their output for a retry.
+        // Push and the vault (approve, deny, pairing, passwords) exist only here and are the person's own phone: never an
+        // agent, also not a local one that read the shared token (mobileCtxFor judges it like any local caller).
+        if (parts[0] === 'api' && (parts[1] === 'push' || parts[1] === 'vault') && byAgent(ctx)) return json(res, 403, { error: 'Forbidden' });
         if (isRevealPath(parts) || (parts[1] === 'tasks' && parts[3] === 'phone-terminal-read')) return allowed(method, parts) ? api(ctx, req, res, url) : json(res, 404, { error: 'Not found' });
         return idempotent(ctx.person ?? '', req, res, () => {
           if (parts[0] === 'api' && parts[1] === 'push' && parts.length <= 3 && method === 'POST') return pushRoute(ctx, req, res, parts[2]);

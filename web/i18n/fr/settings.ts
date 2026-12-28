@@ -223,8 +223,6 @@ export const FR_SETTINGS: Record<string, string> = {
   "Not on this install": "Absent de cette installation",
   "Turned off for this whole install (TASKDESK_RETRO=off).": "Désactivé pour toute cette installation (TASKDESK_RETRO=off).",
   "Your server runs it.": "C’est votre serveur qui s’en charge.",
-  "less than an hour ago": "il y a moins d’une heure",
-  "{h} h ago": "il y a {h} h",
   "{n} days ago": "il y a {n} jours",
   "Not run yet; every night at 03:30": "Pas encore exécuté ; chaque nuit à 03:30",
   "{name} answered “{title}”": "{name} a répondu à « {title} »",
@@ -1076,4 +1074,6 @@ export const FR_SETTINGS: Record<string, string> = {
   "Pause for 7 days": "Mettre en pause 7 jours",
   "While paused: no reboots and no actions; the scan still runs": "En pause : aucun redémarrage ni action ; l’analyse continue",
   "Open the Server Security bot": "Ouvrir le bot Sécurité du serveur",
+  "Privacy settings": "Paramètres de confidentialité",
+  "Open the privacy settings · P": "Ouvrir les paramètres de confidentialité · P",
 };

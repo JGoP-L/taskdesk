@@ -3,6 +3,9 @@
 // Nothing here logs, and no warning or error message ever carries a value of the file (secrets stay out).
 import zlib from 'node:zlib';
 import { csvText } from '../web/csvtext.ts';
+import { csvSeparator } from './csvsep.ts';
+import { decodeEntities } from '../web/entities.ts';
+import { findEocd } from './officezip.ts';
 
 export type ImportFormat =
   | 'onepassword-1pux' | 'onepassword-csv' | 'bitwarden-json' | 'bitwarden-csv' | 'chrome-csv' | 'firefox-csv'
@@ -52,16 +55,12 @@ const MAX_ZIP_BYTES = 50 * 1024 * 1024;
 
 // ---------- CSV (RFC 4180) ----------
 
-/** Rows of a CSV text: quoted fields, "" inside quotes, CR/LF or LF line ends, newlines inside quotes, BOM stripped. */
+/** Rows of a CSV text: quoted fields, "" inside quotes, CR/LF or LF line ends, newlines inside quotes, BOM stripped;
+ * the separator as the to-do import finds it (`csvSeparator`), comma when the header has none. */
 export function parseCsv(text: string): string[][] {
-  // Leading blank lines (and an optional BOM) precede the `sep=` line and header; internal empty lines stay.
-  text = text.replace(/^\uFEFF?(?:[^\S\r\n]*(?:\r\n|\r|\n))*/, '');
-  // Excel on European Windows re-saves CSVs with `;` (and optionally a `sep=;` header line).
-  const directive = /^sep=([,;\t|])(?:\r\n?|\n)/i.exec(text);
-  if (directive) text = text.slice(directive[0].length).replace(/^(?:[^\S\r\n]*(?:\r\n|\r|\n))*/, '');
-  const head = (text.match(/^[^\r\n]*\S[^\r\n]*/m)?.[0] ?? '').replace(/"(?:[^"]|"")*"/g, '');
-  const [best, parts] = [',', ';', '\t'].map((s) => [s, head.split(s).length] as const).sort((a, b) => b[1] - a[1])[0];
-  const sep = directive?.[1] ?? (parts > 1 ? best : ',');
+  const found = csvSeparator(text);
+  text = found.body;
+  const sep = found.sep ?? ',';
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
@@ -95,11 +94,7 @@ export function parseCsv(text: string): string[][] {
 
 /** The files of a ZIP (stored or deflated entries, read from the central directory). Folders are left out. */
 export function readZip(data: Buffer): Map<string, Buffer> {
-  // The end of central directory record sits in the last 22 + 65535 bytes (its comment can be that long).
-  let eocd = -1;
-  for (let p = data.length - 22; p >= Math.max(0, data.length - 22 - 65535); p--) {
-    if (data.readUInt32LE(p) === 0x06054b50 && p + 22 + data.readUInt16LE(p + 20) === data.length) { eocd = p; break; }
-  }
+  const eocd = findEocd(data);
   if (eocd < 0) throw new Error('This file is not a ZIP archive.');
   const count = data.readUInt16LE(eocd + 10);
   let p = data.readUInt32LE(eocd + 16);
@@ -141,18 +136,6 @@ function isZip(data: Buffer): boolean {
 // ---------- XML (just enough for KeePass) ----------
 
 export type XNode = { name: string; attrs: Record<string, string>; kids: XNode[]; text: string };
-
-function decodeEntities(s: string): string {
-  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
-    if (e[0] === '#') {
-      const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : m;
-    }
-    const named: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
-    const key = e.toLowerCase();
-    return Object.hasOwn(named, key) ? named[key] : m;
-  });
-}
 
 /** A tolerant XML reader: elements, attributes, text and CDATA; comments, declarations and DOCTYPE are skipped. */
 export function parseXml(s: string): XNode {

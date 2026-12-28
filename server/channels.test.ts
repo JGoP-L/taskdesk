@@ -252,6 +252,8 @@ test('Dreamshift’s own replies in the chat follow the person’s language: a c
   saveSettings({ language: 'de' }, null);
   try {
     await ch.inbound(null, 'email', { text: '/help' });
+    // As a Chinese or Japanese keyboard types it: the same command (web/textin.ts).
+    await ch.inbound(null, 'email', { text: '／ｈｅｌｐ' });
     await ch.inbound(null, 'email', { text: '1', pick: true, card: closed.id });
     await ch.notifyChat(null, chatText([{ kind: 'connector', id: 'connector:files', name: 'files', reason: 'Not signed in' }]));
   } finally {
@@ -260,6 +262,7 @@ test('Dreamshift’s own replies in the chat follow the person’s language: a c
   assert.deepEqual(
     sent.map((m) => m.parts.join('\n')),
     [
+      'Schreib oder sprich mit mir wie in jedem Chat. Mit Zahlen beantwortest du meine Fragen und wählst nächste Schritte.\n/new: einen neuen Chat starten\n/stop: stoppen, was ich gerade tue',
       'Schreib oder sprich mit mir wie in jedem Chat. Mit Zahlen beantwortest du meine Fragen und wählst nächste Schritte.\n/new: einen neuen Chat starten\n/stop: stoppen, was ich gerade tue',
       'Diese Frage ist schon geschlossen.',
       '🔑 files: Nicht angemeldet. Melde dich unter Einstellungen › Konnektoren erneut an.',
@@ -343,6 +346,10 @@ test('asideUrls: the address ends before the punctuation that ends a sentence', 
   assert.equal(set('just https:// alone'), 'just https:// alone');
   // Chinese and Japanese text has no space after its punctuation: the address ends there, and the bold after it is bold.
   assert.equal(set('请看 https://example.org/报告?日期=今天，明天确认。'), '请看 [https://example.org/报告?日期=今天]，明天确认。');
+  // The other scripts of web/urlfind.ts too: Arabic's comma, Hindi's danda, a Japanese quote.
+  assert.equal(set('انظر https://example.org/a، ثم'), 'انظر [https://example.org/a]، ثم');
+  assert.equal(set('देखें https://example.org/a। फिर'), 'देखें [https://example.org/a]। फिर');
+  assert.equal(set('「https://example.org/a」'), '「[https://example.org/a]」');
   assert.equal(set('こちら（https://example.org/a）、よろしく'), 'こちら（[https://example.org/a]）、よろしく');
   assert.equal(ch.toChatText('请看 https://example.org/report，**明天**确认。'), '请看 https://example.org/report，*明天*确认。');
 });

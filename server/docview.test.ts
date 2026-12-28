@@ -321,6 +321,12 @@ test('a CSV that is not UTF-8 reads as Windows-1252, as Excel on Windows saves i
   assert.deepEqual(populatedPreviewRows(await documentPage('csv', 'kunden.csv', csv, '')), [['Name', 'Ort', 'Betrag'], ['Müller', 'Köln', '12,50 €']]);
 });
 
+test('a Shift_JIS CSV reads as Japanese for a viewer whose language is Japanese, and as Windows-1252 for others', async () => {
+  const csv = Buffer.from('96bc914f2c8fea8f8a0a8e5293632c938c8b9e', 'hex'); // "名前,場所\n山田,東京" as Excel on a Japanese Windows saves it
+  assert.deepEqual(populatedPreviewRows(await documentPage('csv', 'list.csv', csv, '', ['ja-JP', 'en'])), [['名前', '場所'], ['山田', '東京']]);
+  assert.notDeepEqual(populatedPreviewRows(await documentPage('csv', 'list.csv', csv, '')), [['名前', '場所'], ['山田', '東京']]);
+});
+
 test('CSV preview keeps decimal commas in semicolon-separated amounts', async () => {
   const csv = 'Price;Tax;Total\n10,00;1,10;11,10\n20,00;2,20;22,20\n30,00;3,30;33,30\n40,00;4,40;44,40\n';
   assert.equal(guessSep(csv), ';');
@@ -892,6 +898,17 @@ test('pptx: text boxes keep their rotation', () => {
   assert.match(styles[1]!, /;transform:rotate\(-90deg\)/);
 });
 
+test('pptx: a text box shows its whole text, and on one line when its lines do not wrap', () => {
+  const html = pptxPage('d.pptx', zip({
+    'ppt/presentation.xml': `<p:presentation xmlns:p="p" xmlns:r="${R}"><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>`,
+    'ppt/_rels/presentation.xml.rels': `<Relationships><Relationship Id="rId2" Type="${R}/slide" Target="slides/slide1.xml"/></Relationships>`,
+    'ppt/slides/slide1.xml': `<p:sld xmlns:p="p" xmlns:a="a"><p:cSld><p:spTree>${[' wrap="none"', ' wrap="square"', ''].map((wrap) => `<p:sp><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm></p:spPr><p:txBody><a:bodyPr${wrap}/><a:p><a:pPr algn="ctr"/><a:r><a:t>Net price: 1,250 EUR</a:t></a:r></a:p></p:txBody></p:sp>`).join('')}</p:spTree></p:cSld></p:sld>`,
+  }), '');
+  assert.deepEqual([...html.matchAll(/<div class="(sh[^"]*)"[^>]*><p style="[^"]*align:center/g)].map((m) => m[1]), ['sh nowrap', 'sh', 'sh']);
+  assert.match(html, /\.sh\.nowrap p\{white-space:pre\}\.slide \.sh\.nowrap p\[style\*="align:center"\]\{align-self:center\}/);
+  assert.doesNotMatch(html, /\.slide \.sh\{[^}]*overflow/, 'text that needs more room than its box is not cut off');
+});
+
 test('pptx: a picture keeps its crop when rotated', () => {
   const clipped = '<a:srcRect l="25000" r="25000" b="50000"/>';
   const pictures = [
@@ -1063,4 +1080,27 @@ test('pptx: a larger first run does not scale later default-sized runs in the sa
     'ppt/slides/slide1.xml': `<p:sld xmlns:p="p" xmlns:a="a"><p:cSld><p:spTree><p:sp><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6000000" cy="2000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr sz="4800" b="1"/><a:t>42% </a:t></a:r><a:r><a:t>revenue growth</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
   }), '');
   assert.match(html, /<p style="font-size:5cqw">.*<span style="font-size:1\.875cqw">revenue growth<\/span><\/p>/);
+});
+
+test('pptx: bold and italic read b="true" and i="true" like b="1", and "0" or "false" as off', () => {
+  const run = (attrs: string, text: string) => `<a:r><a:rPr sz="1800" ${attrs}/><a:t>${text}</a:t></a:r>`;
+  const html = pptxPage('bool.pptx', zip({
+    'ppt/presentation.xml': `<p:presentation xmlns:p="p" xmlns:r="${R}"><p:sldSz cx="12192000" cy="6858000"/><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>`,
+    'ppt/_rels/presentation.xml.rels': `<Relationships><Relationship Id="rId2" Type="${R}/slide" Target="slides/slide1.xml"/></Relationships>`,
+    'ppt/slides/slide1.xml': `<p:sld xmlns:p="p" xmlns:a="a"><p:cSld><p:spTree><p:sp><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6000000" cy="2000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p>${run('', 'plain')}${run('b="true" i="true"', 'both')}${run('b="1"', 'one')}${run('b="false" i="0"', 'off')}</a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+  }), '');
+  assert.match(html, /<span style="font-weight:700;font-style:italic">both<\/span>/);
+  assert.match(html, /<span style="font-weight:700">one<\/span>/);
+  assert.doesNotMatch(html, /<span[^>]*>off<\/span>/);
+});
+
+test('document previews use safe center so zoomed pages do not clip off the left edge', () => {
+  assert.match(pdfPage('a.pdf', '/lib/', ''), /\.pages\{[^}]*align-items:center;align-items:safe center/);
+  assert.match(docxPage('a.docx', '/lib/', ''), /#doc \.docx-wrapper\{[^}]*align-items:center;align-items:safe center/);
+  const pptx = pptxPage('a.pptx', zip({
+    'ppt/presentation.xml': `<p:presentation xmlns:p="p" xmlns:r="${R}"><p:sldSz cx="1000" cy="1000"/><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>`,
+    'ppt/_rels/presentation.xml.rels': `<Relationships><Relationship Id="rId2" Type="${R}/slide" Target="slides/slide1.xml"/></Relationships>`,
+    'ppt/slides/slide1.xml': `<p:sld xmlns:p="p" xmlns:a="a"><p:cSld><p:spTree/></p:cSld></p:sld>`,
+  }), '');
+  assert.match(pptx, /\.slides\{[^}]*align-items:center;align-items:safe center/);
 });

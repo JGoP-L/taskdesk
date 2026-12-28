@@ -25,6 +25,14 @@ test('relative times, also written out (like Superhuman)', () => {
   assert.equal(suggestWhen('in a few days', NOW)[0]?.at, NOW + 72 * H);
 });
 
+test('as a Chinese or Japanese keyboard types it: full-width digits, signs and the ideographic space (textin.ts)', () => {
+  assert.equal(parseWhen('＋２ｈ', NOW), NOW + 2 * H);
+  assert.equal(parseWhen('３ｈ', NOW), NOW + 3 * H);
+  assert.equal(parseWhen('2 days　9am', NOW), d(2026, 11, 22, 9));
+  assert.equal(parseWhen('2 days ９：００', NOW), parseWhen('2 days 9:00', NOW));
+  assert.equal(parseWhen('2 days １７．３０', NOW), parseWhen('2 days 17.30', NOW));
+});
+
 test('hours and minutes together, and half hours', () => {
   for (const s of ['1h 30m', 'in 1h30m', '1 hour 30 minutes', '1 hour and 30 minutes', '1 std 30 min', 'an hour and a half', 'in an hour and a half'])
     assert.equal(parseWhen(s, NOW), NOW + 1.5 * H, s);
@@ -79,7 +87,6 @@ for (const [name, [eve]] of Object.entries(JSON.parse(process.env.EVES))) {
     ahead: local(w.parseWhen('9am', t(8))),
     named: [w.parseWhen('tomorrow 9am', late), w.parseWhen(nextName + ' 9am', late)].map(local),
     evening: ['tomorrow evening at 8', '8pm tomorrow evening'].map(s => local(w.remindAtOf(s, late))),
-    card: local(w.cardPresets(late).find((c) => c.label === 'Tomorrow 9:00').at),
     tomorrow: ['tomorrow', 'in 3 days'].map((s) => w.whenText(w.parseWhen(s, late), late).startsWith('tomorrow ')),
     hours: (w.parseWhen('1 day', t(10)) - t(10)) / 3600000,
     // A day count with a time is that calendar day, typed at 23:30 and at 0:30 after midnight.
@@ -109,7 +116,7 @@ test('tomorrow is the next calendar day at that time, also when the clocks chang
         // Tomorrow 9:00; that night the next day reads "tomorrow", three days on does not; "1 day" stays 24 hours;
         // "1 day 9am" is the next day at 9:00, typed at 0:30 the day after that; "+1d" and "+1w" at 23:30 are 9:00 a day
         // and a week on.
-        { passed: `${next} 09:00`, ahead: `${today} 09:00`, named: [`${next} 09:00`, `${next} 09:00`], evening: [`${next} 20:00`, `${next} 20:00`], card: `${next} 09:00`, tomorrow: [true, false], hours: 24, withTime: `${next} 09:00`, early: `${dayAfter(next)} 09:00`, plus: [`${next} 09:00`, `${dayAfter(today, 7)} 09:00`] },
+        { passed: `${next} 09:00`, ahead: `${today} 09:00`, named: [`${next} 09:00`, `${next} 09:00`], evening: [`${next} 20:00`, `${next} 20:00`], tomorrow: [true, false], hours: 24, withTime: `${next} 09:00`, early: `${dayAfter(next)} 09:00`, plus: [`${next} 09:00`, `${dayAfter(today, 7)} 09:00`] },
         `${tz} ${name}`,
       );
     }

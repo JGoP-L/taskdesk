@@ -41,6 +41,7 @@ import { AGENTS, agentSpec, learnedOptions, sessionModels, sessionOptions, type 
 import { acpBin, acpLoginCommand, authMethodsOf, learnedAll, mayProbe, notInstalled, probe, recheckProbe } from './acpprobe.ts';
 
 import { ENGINES, can, type Engine, type EngineCaps } from './engines.ts';
+import { isLocalHost } from './localhosts.ts';
 export type { Engine } from './engines.ts';
 export type Kind = 'claude' | 'openrouter' | 'codex' | 'antigravity' | 'acp' | 'ollama' | 'lmstudio' | 'anthropic';
 export type Provider = {
@@ -188,7 +189,7 @@ function loadSaved(): Provider[] {
     if (!Array.isArray(list)) throw new Error('not a list');
     return list.filter((p) => p.id !== 'claude' && p.kind in KINDS && (p.kind !== 'acp' || !!agentSpec(p.agent)));
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') setAside(FILE, e);
+    setAside(FILE, e);
     return [];
   }
 }
@@ -256,25 +257,26 @@ export function inferProvider(model: unknown, fallback: string, providers: Provi
 const LOCAL = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/[^\s'"`$;|&<>]*)?$/;
 const HTTPS = /^https:\/\/([a-z0-9.-]+|\[[0-9a-f:.]+\])(:\d+)?(\/[^\s'"`$;|&<>]*)?$/i;
 
-/** A host on this computer or the person's own networks: loopback, private and link-local ranges (IPv4, IPv6 and
- *  IPv4-mapped), the CGNAT range 100.64.0.0/10, and .local, .lan, .internal, .home.arpa names, and *.ts.net (a VPN of
+/** A host on this computer or the person's own networks: what the server browser keeps local (isLocalHost in
+ *  localhosts.ts: loopback, private ranges, 100.64.0.0/10, localhost, .local), also written IPv4-mapped, and besides
+ *  link-local 169.254.0.0/16, IPv6 unique local and link-local, .lan, .internal, .home.arpa names, and *.ts.net (a VPN of
  *  the person's own, e.g. a model server on their tailnet; not how Dreamshift is reached). */
 export function nearHost(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
-  if (/^(localhost|[a-z0-9.-]+\.(local|lan|internal|home\.arpa|ts\.net))$/.test(h)) return true;
-  const v4 = h.match(/^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
-  }
-  // The URL parser writes ::ffff:127.0.0.1 as ::ffff:7f00:1.
-  const mapped = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (mapped) {
-    const [hi, lo] = [parseInt(mapped[1], 16), parseInt(mapped[2], 16)];
-    return nearHost(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
-  }
-  // ::1, unique local fc00::/7, link-local fe80::/10.
-  return h === '::1' || /^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h);
+  const v4 = mappedV4(h) ?? h;
+  if (isLocalHost(v4) || /^[a-z0-9.-]+\.(lan|internal|home\.arpa|ts\.net)$/.test(h) || /^169\.254\.\d{1,3}\.\d{1,3}$/.test(v4)) return true;
+  // Unique local fc00::/7, link-local fe80::/10.
+  return /^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h);
+}
+
+/** The IPv4 address of an IPv4-mapped IPv6 one: ::ffff:a.b.c.d, or as the URL parser writes it, ::ffff:7f00:1. */
+function mappedV4(h: string): string | null {
+  const dotted = h.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (dotted) return dotted[1];
+  const hex = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (!hex) return null;
+  const [hi, lo] = [parseInt(hex[1], 16), parseInt(hex[2], 16)];
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
 }
 /** Is this address on this computer or the person's own networks? Only there a custom endpoint goes without a key by itself. */
 export function nearAddress(url: string): boolean {
@@ -1816,6 +1818,29 @@ export async function allModels(person?: string | null): Promise<Model[]> {
   return lists.flat();
 }
 
+/** Training on the person's chats: an account setting at the provider that Dreamshift cannot switch (except OpenRouter in
+ *  Dreamshift's own agent loop, loopTarget in runner.ts). Each text and page is from the provider's own documentation
+ *  (checked 2026-12-26); the wizard shows it on the sign-in step of every app. Local servers keep everything on the computer. */
+export type Training = { note: string; url: string };
+export const KIND_TRAINING: Partial<Record<Kind, Training>> = {
+  claude: {
+    note: 'Claude trains on your chats only if you allowed it. Check “Model Improvement” in your Claude privacy settings.',
+    url: 'https://claude.ai/settings/data-privacy-controls',
+  },
+  codex: {
+    note: 'Personal ChatGPT plans train on your chats unless you turn off “Improve the model for everyone” in ChatGPT › Settings › Data controls. An OpenAI API key is never used for training.',
+    url: 'https://help.openai.com/en/articles/7730893-data-controls-faq',
+  },
+  antigravity: {
+    note: 'Turn off data collection in the Settings panel of Antigravity.',
+    url: 'https://antigravity.google/docs/faq',
+  },
+  openrouter: {
+    note: 'Dreamshift’s own agent loop only uses providers that do not collect your data. For Claude Code on OpenRouter, turn off training in your OpenRouter privacy settings.',
+    url: 'https://openrouter.ai/settings/privacy',
+  },
+};
+
 /** The docs of each kind (the wizard's "Open docs"); an ACP agent has its own (acpagents.ts `docs`). */
 const KIND_DOCS: Partial<Record<Kind, string>> = {
   claude: 'https://code.claude.com/docs/en/setup',
@@ -2205,6 +2230,8 @@ export type CatalogEntry = {
   short?: string;
   vendor?: string;
   docs?: string;
+  /** Whether the provider trains on the person's chats and where they turn it off (KIND_TRAINING). */
+  training?: Training;
   /** An agent that is on this machine or that Dreamshift can install (a pinned version with its release day); the
    *  welcome tour lists only these. */
   installable?: boolean;
@@ -2259,6 +2286,7 @@ export function providerCatalog(): CatalogEntry[] {
       hint: info.hint,
       short: kind === 'ollama' || kind === 'lmstudio' ? localShort(server) : KIND_SHORT[kind],
       ...(KIND_DOCS[kind] ? { docs: KIND_DOCS[kind] } : {}),
+      ...(KIND_TRAINING[kind] ? { training: KIND_TRAINING[kind] } : {}),
       ...(installed !== undefined ? { installed } : {}),
       ...(installed === false && server && script ? { install: `sudo ${DEPLOY}/scripts/${script}` } : {}),
       // Both Codex (CODEX_HOME) and Antigravity (per-account HOME/GEMINI_HOME + forced file token storage) support multiple accounts everywhere.

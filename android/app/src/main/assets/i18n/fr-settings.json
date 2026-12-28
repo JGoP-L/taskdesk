@@ -454,6 +454,7 @@
   "Memory was nearly full {share} of the time: agents and builds can fail.": "La mémoire était presque pleine {share} du temps : les agents et les builds peuvent échouer.",
   "The disk is {n} % full.": "Le disque est plein à {n} %.",
   "In the last {n} days {machine} kept up: CPU and memory were rarely at their limit.": "Au cours des {n} derniers jours, {machine} a suivi la cadence : le CPU et la mémoire ont rarement atteint leur limite.",
+  "In the last day {machine} kept up: CPU and memory were rarely at their limit.": "Au cours du dernier jour, {machine} a suivi la cadence : le CPU et la mémoire ont rarement atteint leur limite.",
   "about {n} cores (now {now})": "environ {n} cœurs (actuellement {now})",
   "about {n} GB of memory (now {now} GB)": "environ {n} Go de mémoire (actuellement {now} Go)",
   "a bigger disk": "un disque plus grand",
@@ -799,5 +800,6 @@
   "This server and all your computers": "Ce serveur et tous vos ordinateurs",
   "Channel: {channel}. The server and all your computers follow it from the next check (never back to an older version)": "Canal : {channel}. Le serveur et tous vos ordinateurs le suivent dès la prochaine vérification (jamais vers une version plus ancienne)",
   "Set by {names} for this server and all computers": "Défini par {names} pour ce serveur et tous les ordinateurs",
-  "An admin of this server sets it for this server and all computers": "Un admin de ce serveur le définit pour ce serveur et tous les ordinateurs"
+  "An admin of this server sets it for this server and all computers": "Un admin de ce serveur le définit pour ce serveur et tous les ordinateurs",
+  "Privacy settings": "Paramètres de confidentialité"
 }

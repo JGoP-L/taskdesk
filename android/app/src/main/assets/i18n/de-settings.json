@@ -445,6 +445,7 @@
   "Memory was nearly full {share} of the time: agents and builds can fail.": "Der Arbeitsspeicher war {share} der Zeit fast voll: Agenten und Builds können abbrechen.",
   "The disk is {n} % full.": "Die Festplatte ist zu {n} % voll.",
   "In the last {n} days {machine} kept up: CPU and memory were rarely at their limit.": "In den letzten {n} Tagen kam {machine} mit: CPU und Arbeitsspeicher waren selten am Limit.",
+  "In the last day {machine} kept up: CPU and memory were rarely at their limit.": "Am letzten Tag kam {machine} mit: CPU und Arbeitsspeicher waren selten am Limit.",
   "about {n} cores (now {now})": "etwa {n} Kerne (jetzt {now})",
   "about {n} GB of memory (now {now} GB)": "etwa {n} GB Arbeitsspeicher (jetzt {now} GB)",
   "a bigger disk": "eine größere Festplatte",
@@ -781,5 +782,6 @@
   "This server and all your computers": "Dieser Server und alle deine Computer",
   "Channel: {channel}. The server and all your computers follow it from the next check (never back to an older version)": "Kanal: {channel}. Der Server und alle deine Computer folgen ab der nächsten Prüfung (nie zurück auf eine ältere Version)",
   "Set by {names} for this server and all computers": "Von {names} für diesen Server und alle Computer festgelegt",
-  "An admin of this server sets it for this server and all computers": "Ein Admin dieses Servers legt ihn für den Server und alle Computer fest"
+  "An admin of this server sets it for this server and all computers": "Ein Admin dieses Servers legt ihn für den Server und alle Computer fest",
+  "Privacy settings": "Datenschutzeinstellungen"
 }

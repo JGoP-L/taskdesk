@@ -29,6 +29,7 @@ import { MAC_PLACE } from './macplace.ts';
 import { setMcpDispatch } from './mcpdispatch.ts';
 import { handleChromeBridgePair, handleChromeBridgeUpgrade } from './chromebridge.ts';
 import { handleGateway, singleGatewayPort } from './gatewayroute.ts';
+import { systemdFd } from '../kit/lib/loopowner.mjs';
 import { serverMcp, startMacAgent } from './macagent.ts';
 import fs from 'node:fs';
 import { assetEncodings } from './assetencoding.ts';
@@ -41,7 +42,7 @@ import { recover, startTimers, handleMcp, drain, nameJobs, careSweep } from './r
 import { startGithubRefresh } from './github.ts';
 import { handleVaultMcp } from './vaultmcp.ts';
 import { engineSafeAnswer, handleEngineMcp } from './enginemcp.ts';
-import { runMigrations } from './migrate.ts';
+import { migrateUndoFields, runMigrations } from './migrate.ts';
 import { DATA_DIR, broadcast, getEvents, getTask, indexPrs, listTasks, onChange, ownerOnlyTask } from './store.ts';
 import { noteStopping, restartNotice } from './serverupdate.ts';
 import { hiddenRow } from '../shared/items/hiddenrows.ts';
@@ -428,7 +429,7 @@ const onRequest: http.RequestListener = (req, res) => {
   // app's proxy reaches only this port. Bearer key, no x-taskdesk header (Claude Code calls it); the Host check stops
   // DNS rebinding, and only the caller's own gateway.
   if (url.pathname.startsWith('/gateway/') && isServer()) {
-    handleGateway(req, res, url, ctx.person, { allowed: allowedHost, multi: isMultiplayer(), portOf: (id) => getPerson(id)?.gateway?.port, singlePort: singleGatewayPort() });
+    handleGateway(req, res, url, ctx.person, { allowed: allowedHost, multi: isMultiplayer(), portOf: (id) => getPerson(id)?.gateway?.port, userOf: (id) => getPerson(id)?.linuxUser, singlePort: singleGatewayPort() });
     return;
   }
   if (url.pathname.startsWith('/api/')) {
@@ -838,6 +839,8 @@ try {
 } catch (e) {
   console.error(`migrate: ${(e as Error).message}`);
 }
+// Tasks from before the one Undo record (store.ts `undo`) move their old fields into it.
+migrateUndoFields();
 
 // Mac mode: what tasks left behind ends; sessions left from the last run end before recover() resumes them (cleanup.ts).
 if (!isServer() && !DEMO) await startCleanup();
@@ -848,8 +851,11 @@ server.once('error', (e: NodeJS.ErrnoException) => {
   console.error(`Port ${PORT} is in use (another Dreamshift running?). Set TASKDESK_PORT to another port.`);
   process.exit(1);
 });
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Dreamshift on http://127.0.0.1:${PORT}`);
+// A server's systemd socket (deploy/taskdesk.socket) holds the port while the service restarts, so no other Linux user
+// can take it and collect the keys the kits send (kit/lib/loopowner.mjs); without one (a computer, a test instance) as before.
+const sdFd = systemdFd();
+const onListening = () => {
+  console.log(`Dreamshift on http://127.0.0.1:${PORT}${sdFd === null ? '' : ' (systemd socket)'}`);
   // What 1Password's op left behind in an earlier run of the service (op daemon, dbus-daemon; issue #249).
   if (isServer() && !DEMO) {
     const n = endOpStrays();
@@ -877,7 +883,8 @@ server.listen(PORT, '127.0.0.1', () => {
   // Server Security's bot wakes only when the hourly scan found something new (securityguard.ts guardTick).
   if (isServer() && !DEMO) {
     const tick = () => void guardTick((id, text) => sendToTask(id, text, 'continue', 'system', undefined, { origin: { kind: 'automation', jobId: 'server-security' } })).catch((e) => console.error(`[server-security] ${(e as Error).message}`));
-    // A server updated from before Server Security gets its three choices once (#5178, offerToUpdatedServer).
+    // A server updated from before Server Security gets its three choices once (#5178, offerToUpdatedServer). Remove
+    // after 2027-06-30, with offerToUpdatedServer and wantsUpdateOffer: every server is past that update by then.
     const offer = () => void offerToUpdatedServer().catch((e) => console.error(`[server-security] offer: ${(e as Error).message}`));
     setTimeout(offer, 150_000).unref();
     setInterval(offer, 5 * 60_000).unref();
@@ -954,7 +961,9 @@ server.listen(PORT, '127.0.0.1', () => {
     planBrowsers(false);
     console.error(`[browser] ${(e as Error).message}`);
   });
-});
+};
+if (sdFd === null) server.listen(PORT, '127.0.0.1', onListening);
+else server.listen({ fd: sdFd }, onListening);
 
 // Server mode: a stop or restart of the service (deploy, `systemctl restart`) lets go of each session that runs behind
 // the relay (deploy/taskdesk-relay.mjs): Claude Code, Codex and Antigravity go on in their units and recover() attaches
