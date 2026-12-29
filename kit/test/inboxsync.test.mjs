@@ -1645,6 +1645,14 @@ test('threadReplies: a long thread gives its first message and the newest replie
   assert.deepEqual([got.length, got[0].text, got[1].text, got.at(-1).text], [50, 'root', 'reply 402', 'reply 450'])
 })
 
+test('HTML mail keeps a target when the label shows a different address ending in it', () => {
+  const html = '<a href="https://example.com/invoice">billing.example.com/invoice</a>, <a href="mailto:team@example.com">sales-team@example.com</a>, <a href="https://example.com">https://www.example.com</a>'
+  const payload = { mimeType: 'text/html', body: { data: enc(html) } }
+  const text = 'billing.example.com/invoice (https://example.com/invoice), sales-team@example.com (team@example.com), https://www.example.com'
+  assert.equal(s.bodyOf(payload), text)
+  assert.ok(s.forwardBlock({ payload }).endsWith('\n\n' + text))
+})
+
 test('HTML mail keeps web and mail link targets in its text, for forwards and agents alike (#7962)', () => {
   const html = '<p><a href="https://example.com/c?a=1&amp;b=2">Confirm your booking</a>, <a href="https://example.com/help">example.com/help</a>, <a href="mailto:team@example.com">Write us</a>, <a href="javascript:alert(1)">bad</a></p>'
   const payload = { mimeType: 'text/html', body: { data: enc(html) } }
