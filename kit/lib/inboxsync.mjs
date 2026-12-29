@@ -283,7 +283,7 @@ function htmlToText(h) {
   const t = dropBlocks(noComments, hiddenTags(), true)
     .replace(/<(?:br|hr)(?:[\t\n\f\r ][^<>]*)?\/?>/gi, '\n')
     .replace(/<\/(p|div|li|tr|table|h\d|blockquote)>/gi, '\n')
-    .replace(/<\/t[dh]>/gi, ' ')
+    .replace(/<\/t[dh][\t\n\f\r ]*>/gi, ' ')
   // A block opening tag breaks a line after inline text, but adds no blank line after another block.
   let end = 0, hasText = false
   // The open link: its target as written (decoded once with the rest) and the text it shows so far.
@@ -306,6 +306,8 @@ function htmlToText(h) {
       href = null
       return shown
     }
+    // HTML allows the next cell to close the previous one. tidyText folds adjacent spaces.
+    if (hasText && /^<t[dh][\t\n\f\r >]/i.test(tag)) return ' '
     if (!hasText || !/^<(?:p|div|li|table|h[1-6])(?:[\t\n\f\r >])/i.test(tag)) return ''
     hasText = false
     return '\n'

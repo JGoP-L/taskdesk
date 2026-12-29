@@ -1534,6 +1534,15 @@ test('searchMail: a query cut at 500 units keeps emojis whole instead of throwin
   assert.equal(r.ok, true)
 })
 
+test('HTML mail keeps amounts apart when a table cell ends at the next cell', () => {
+  for (const end of ['', '</td >', '</td>']) {
+    const html = `<table><tr><td>$120${end}<td class="term">30 days left</td></tr></table>`
+    const payload = { mimeType: 'text/html', body: { data: enc(html) } }
+    assert.equal(s.bodyOf(payload), '$120 30 days left')
+    assert.ok(s.forwardBlock({ payload }).endsWith('\n\n$120 30 days left'))
+  }
+})
+
 test('HTML mail keeps table headers separate from adjacent values in text and forwards', () => {
   const html = '<table><tr><th>Order</th><th>Total</th></tr><tr><th scope="row">123</th><td>45</td></tr></table>'
   const payload = { mimeType: 'text/html', body: { data: enc(html) } }
