@@ -1488,6 +1488,16 @@ test('agent tools: the owner\'s Ctx, names in descriptions, in-process API calls
   assert.equal(bad.isError, true);
 });
 
+test('list_tasks finds chat titles across accents and digit forms', async () => {
+  const task = ownTask('kim');
+  task.title = 'Café ２０２６';
+  const list = dreamshiftTools(task.id, () => ({ ask: null, done: null })).find((t) => t.name === 'list_tasks')!;
+  const found = async (query: string) => (await list.handler({ query })).content[0].text.includes(task.id);
+  assert.equal(await found('cafe 2026'), true);
+  assert.equal(await found('cafe 2025'), false);
+  assert.equal(await found('\u200b'), false);
+});
+
 test('list_tasks: a reminder on the owner\'s clock, as agents write it, not a UTC time that reads as theirs', async () => {
   const task = ownTask('kim');
   settings.asPerson('kim', () => settings.saveSettings({ timeZone: 'America/Los_Angeles' }));
