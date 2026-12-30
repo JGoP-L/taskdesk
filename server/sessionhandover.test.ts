@@ -224,6 +224,17 @@ test('3 & 4. fixed non-truncated handover summary and explicit instructions surv
   assert.ok(handover.includes('The conversation so far (oldest first, long parts cut):'));
 });
 
+test('read_history matches accents, digit forms and quoted phrases like chat search', async () => {
+  const t = store.createTask({ prompt: 'History test', cwd: dir, model: 'opus' });
+  store.addEvent(t.id, { kind: 'user', text: 'Café ２０２６', by: 'person', mode: 'continue' });
+  const tool = dreamshiftTools(t.id, () => ({ ask: null, done: null })).find((d) => d.name === 'read_history')!;
+  const found = async (query: string) => toolText(await tool.handler({ query })).includes('Café ２０２６');
+  assert.equal(await found('2026 cafe'), true);
+  assert.equal(await found('"cafe 2026"'), true);
+  assert.equal(await found('"2026 cafe"'), false);
+  assert.equal(await found('cafe 2025'), false);
+});
+
 test('4 & 5. read_history MCP tool searches, paginates, scrubs secrets, and includes persisted tool calls', async () => {
   const t = store.createTask({ prompt: 'History test', cwd: dir, model: 'opus', title: 'History Test' });
   const base = Date.now() - 10_000;
