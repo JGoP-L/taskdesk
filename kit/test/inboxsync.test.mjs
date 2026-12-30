@@ -693,6 +693,7 @@ test('sendReply forward: the original attachments go along (the kept ones), thro
     { mimeType: 'application/pdf', filename: 'Vertrag.pdf', headers: [h('Content-Disposition', 'attachment')], body: { attachmentId: 'A1', size: 9 } },
     { mimeType: 'image/png', filename: 'Grüße.png', headers: [h('Content-Disposition', 'attachment')], body: { attachmentId: 'A2', size: 4 } },
     { mimeType: 'video/mp4', filename: 'huge.mp4', headers: [h('Content-Disposition', 'attachment')], body: { attachmentId: 'A3', size: big } },
+    { mimeType: 'text/plain', filename: 'notes.txt', body: { data: b('Agenda'), size: 6 } },
   ] } }
   const sent = []
   const fetched = []
@@ -713,7 +714,7 @@ test('sendReply forward: the original attachments go along (the kept ones), thro
   assert.equal(missing.ok, false)
   assert.match(missing.error, /message.*forward/i)
   const r = await s.sendReply({ channel: 'email', connector: 'google-work', ext: 't1', text: 'FYI', mode: 'forward', to: 'boss@example.com' }, { fetcher, dir })
-  assert.deepEqual([r.ok, r.files, r.skipped], [true, 2, ['huge.mp4']])
+  assert.deepEqual([r.ok, r.files, r.skipped], [true, 3, ['huge.mp4']])
   assert.deepEqual(fetched, ['A1', 'A2'])
   const [p, q, type, body] = sent[0]
   assert.match(p, /^\/upload\/gmail\/v1\/users\/me\/messages\/send$/)
@@ -724,6 +725,7 @@ test('sendReply forward: the original attachments go along (the kept ones), thro
   assert.match(body, /Content-Disposition: attachment; filename="Vertrag.pdf"/)
   assert.match(body, /filename\*=UTF-8''Gr%C3%BC%C3%9Fe\.png/)
   assert.ok(body.includes(Buffer.from('%PDF-1.4').toString('base64')))
+  assert.ok(body.includes('filename="notes.txt"') && body.includes(b('Agenda')))
   // Only the kept ones: the person took the PDF out.
   fetched.length = 0
   sent.length = 0

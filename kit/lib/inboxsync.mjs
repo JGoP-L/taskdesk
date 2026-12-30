@@ -1223,11 +1223,11 @@ async function sendGmail(s, c, { fetcher, dir }) {
     let total = 0
     for (const [i, f] of mailParts(m?.payload).files.entries()) {
       if (keep && !keep.has(i)) continue
-      if (!f.id || total + f.size > MAX_FORWARD) {
+      if ((!f.id && f.data === undefined) || total + f.size > MAX_FORWARD) {
         skipped.push(f.name)
         continue
       }
-      const att = await get(`/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(f.id)}`)
+      const att = f.id ? await get(`/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(f.id)}`) : f
       total += f.size
       files.push({ name: f.name, mime: f.mime, data: att.data })
     }
@@ -1482,6 +1482,10 @@ export function mailParts(payload) {
     const inline = cid && type.startsWith('image/') && !disp.startsWith('attachment')
     if (inline || p.filename) {
       const f = { name: p.filename || '', size: p.body?.size ?? 0, mime: type, id: p.body?.attachmentId }
+      if (!f.id && typeof p.body?.data === 'string') {
+        f.data = p.body.data
+        f.size = Math.max(f.size, Buffer.byteLength(f.data, 'base64url'))
+      }
       if (inline) out.inline.push({ ...f, cid })
       else out.files.push(f)
     }
