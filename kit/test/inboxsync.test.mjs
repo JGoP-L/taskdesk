@@ -1562,6 +1562,20 @@ test('HTML mail keeps table headers separate from adjacent values in text and fo
   assert.ok(s.forwardBlock({ payload }).endsWith('\n\n' + expected))
 })
 
+test('Gmail keeps unnamed attachments out of the thread body', () => {
+  for (const mimeType of ['text/plain', 'text/html']) {
+    const { html, text } = s.mailParts({
+      mimeType: 'multipart/mixed',
+      parts: [
+        { mimeType: 'text/plain', body: { data: enc('Meeting at 10') } },
+        { mimeType, headers: [{ name: 'Content-Disposition', value: 'attachment' }], body: { data: enc('Old schedule') } },
+      ],
+    })
+    assert.equal(html, null)
+    assert.equal(text, 'Meeting at 10')
+  }
+})
+
 test('Gmail uses the outer message body even when an attached message is listed first', () => {
   const part = (mimeType, text) => ({ mimeType, body: { data: enc(text) } })
   const attachment = {
