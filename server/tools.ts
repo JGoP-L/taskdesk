@@ -13,7 +13,7 @@ import os from 'node:os';
 import { activity } from './activity.ts';
 import { noteToolCall, toolCallsOf } from './toolcalls.ts';
 import { readHistory, type HistoryKind } from './sessionhandover.ts';
-import { fold } from '../kit/lib/fold.mjs';
+import { matches } from '../web/search.ts';
 import { isThinking } from '../web/toolitem.ts';
 import { getPlace, isMacPlace, isRemote, listPlaces } from './places.ts';
 import { fileTarget, localBrowserUrlFor, refuseSecret } from './localbrowser.ts';
@@ -832,10 +832,10 @@ function dreamshiftToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef
         const r = await callApi(ctx(), 'GET', '/api/tasks');
         if (!Array.isArray(r.body)) return text(JSON.stringify(r.body));
         // One short line per task: the whole list as JSON was over 30k tokens in every session that asked for it.
-        const query = args.query?.trim() ?? '';
-        const q = fold(query) || query; // An invisible-only query must not match every chat.
+        const query = args.query ?? '';
         const all = r.body as Record<string, unknown>[];
-        const rows = all.filter((t) => (args.archived || t.status !== 'archived') && (!q || [t.title, t.id, t.cwd].some((v) => typeof v === 'string' && fold(v).includes(q))));
+        const rows = all.filter((t) => (args.archived || t.status !== 'archived') &&
+          matches([t.title, t.id, t.cwd].filter((v) => typeof v === 'string'), query));
         const home = os.homedir();
         const lines = rows.map((t) => {
           const owner = multi && typeof t.owner === 'string' ? ` · ${getPerson(t.owner)?.name ?? t.owner}` : '';
