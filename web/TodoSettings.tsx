@@ -511,8 +511,9 @@ function CsvImport({ onDone, flash }: { onDone: () => void; flash: Flash }) {
   const [busy, setBusy] = useState(false);
   const pick = async (f: File | undefined) => {
     if (!f || busy) return;
-    if (f.size > 8 * 1024 * 1024) return flash(tr("The file is larger than 8 MB."));
     const id = ++selection.current;
+    setFile(null);
+    if (f.size > 8 * 1024 * 1024) return flash(tr("The file is larger than 8 MB."));
     const current = () => id === selection.current;
     setFile({ name: f.name });
     try {
